@@ -11,6 +11,14 @@ acurácia, precisão, recall, valor retido), a última transação em destaque,
 o mapa das compras, a linha do tempo dos scores, os sinais que mais
 dispararam e o feed completo.
 
+Qualquer transação do fluxo pode ser aberta numa janela (`st.dialog`),
+clicando na linha do feed ou em "Analisar" na última. A janela é SÓ de
+análise: transações do fluxo não existem no banco, então não há o que
+aprovar nem bloquear. O evento escolhido (imutável) fica em
+`st.session_state`; enquanto ele estiver lá, a geração pausa e o painel não
+se redesenha sozinho. Fechar a janela o retira, e o fluxo retoma do ponto
+em que parou, com o botão "Transmitir ao vivo" como estava.
+
 O ciclo ao vivo é um `st.fragment(run_every=...)`: só o painel é redesenhado
 a cada transação, não a página inteira. O motor de risco é reaproveitado da
 Central de Transações ou do Simulador se já tiver sido treinado nesta
@@ -21,12 +29,25 @@ orquestração e exibição. Nada é gravado no banco: o fluxo vive só em
 `st.session_state`.
 """
 
+import functools
 import math
 import random
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from investigation import (
+    customer_home,
+    event_facts,
+    event_features,
+    event_map_row,
+    explain_outcome,
+    facts_panel,
+    reasons_panel,
+    render_map,
+    score_card,
+    verdict_html,
+)
 from live_monitor import (
     MAX_EVENTS,
     PRESENTATION_SEED,
@@ -85,6 +106,9 @@ RNG_KEY = "live_rng"
 K_RUNNING, K_INTERVAL, K_FRAUD = "live_running", "live_interval", "live_fraud_rate"
 K_PRESENTATION = "live_presentation"
 MAX_TOASTS = 3  # alertas por rodada (o "Gerar 10" não vira uma enxurrada)
+DIALOG_KEY = "live_dialog_event"  # LiveEvent aberto na janela (o fluxo pausa enquanto houver)
+OPEN_REQUEST_KEY = "live_open_request"  # pede o redesenho da página inteira para abrir a janela
+NONCE_KEY = "live_feed_nonce"  # muda ao fechar: o feed volta sem linha marcada
 
 SIMULATION_NOTICE = (
     f"{PROTOTYPE_NOTICE}. O fluxo vem do gerador do domínio sintético, e o \"rótulo real\" é o do gerador, "
@@ -155,8 +179,71 @@ def _clear() -> None:
     """Zera o fluxo. O sorteio recomeça: no modo apresentação, do início da
     mesma sequência.
     """
-    for key in (EVENTS_KEY, SEQ_KEY, RNG_KEY):
+    for key in (EVENTS_KEY, SEQ_KEY, RNG_KEY, DIALOG_KEY, OPEN_REQUEST_KEY):
         st.session_state.pop(key, None)
+
+
+# ----------------------------------------------------------------------
+# abrir e fechar a janela de uma transação do fluxo
+# ----------------------------------------------------------------------
+
+
+def _open_event(event: LiveEvent) -> None:
+    st.session_state[DIALOG_KEY] = event
+    st.session_state[OPEN_REQUEST_KEY] = True
+
+
+def _close_dialog() -> None:
+    """Janela fechada (X, clique fora ou Esc): o fluxo volta a andar."""
+    st.session_state.pop(DIALOG_KEY, None)
+    st.session_state.pop(OPEN_REQUEST_KEY, None)
+    st.session_state[NONCE_KEY] = st.session_state.get(NONCE_KEY, 0) + 1
+
+
+def _pick_row(key: str, events: list[LiveEvent]) -> None:
+    """Callback da seleção no feed. `events` está na ordem em que a tabela foi
+    desenhada (o que a pessoa via quando clicou).
+    """
+    rows = st.session_state[key].selection.rows
+    if rows and rows[0] < len(events):
+        _open_event(events[rows[0]])
+
+
+def _window_body(event: LiveEvent) -> None:
+    a = event.assessment
+    cfg = _engine().config
+    st.caption(
+        "Somente análise: as transações do fluxo não existem no banco, então aqui não há aprovar nem bloquear, e nada "
+        "é gravado."
+    )
+    title, text = explain_outcome(event)
+    left, right = st.columns(2, gap="medium")
+    with left:
+        st.markdown(score_card(a, cfg), unsafe_allow_html=True)
+        st.markdown(panel("Veredito × rótulo real", verdict_html(event)), unsafe_allow_html=True)
+        st.markdown(panel(title, f"<p>{esc(text)}</p>"), unsafe_allow_html=True)
+        st.markdown(reasons_panel(a, "Motivos do motor"), unsafe_allow_html=True)
+        st.caption(
+            f"Cenário real (do gerador, o motor não vê): {event.scenario_label}. "
+            f"Score interno {a.raw_score}; faixas calibradas {cfg.bands.review_threshold} e "
+            f"{cfg.bands.block_threshold}, exibidas como 30 e 70."
+        )
+    with right:
+        home = customer_home(resolve_db_path(), event.customer_id)
+        render_map(event_map_row(event, home), "live_window_map")
+        st.markdown(facts_panel("Ficha da transação", event_facts(event)), unsafe_allow_html=True)
+        st.markdown(
+            facts_panel("Principais características", [(k, esc(v)) for k, v in event_features(event)]),
+            unsafe_allow_html=True,
+        )
+
+
+def _event_dialog(event: LiveEvent) -> None:
+    @st.dialog(f"Transação ao vivo #{event.seq}", width="large", on_dismiss=_close_dialog)
+    def window() -> None:
+        _window_body(event)
+
+    window()
 
 
 # ----------------------------------------------------------------------
@@ -217,27 +304,6 @@ def _kpis(s: dict) -> None:
     metrics_caveat()
 
 
-def _verdict_html(e: LiveEvent) -> str:
-    """Veredito do motor ao lado do rótulo real, com o selo de acerto/erro."""
-    color = RISK_HIGH if e.flagged else ACCENT
-    label_color = RISK_HIGH if e.is_fraud else ACCENT
-    mark = (
-        f'<span style="color:{ACCENT};font-weight:700">✓ acertou</span>'
-        if e.correct
-        else f'<span style="background:{HIGH_TINT};color:{RISK_HIGH};font-weight:700;padding:2px 8px;border-radius:999px">✗ errou</span>'
-    )
-    scenario = "" if not e.is_fraud else f'<div style="color:{TEXT_SECONDARY};font-size:13px">{esc(e.scenario_label)}</div>'
-    return (
-        '<div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start">'
-        f'<div><div style="color:{TEXT_SECONDARY};font-size:13px">Veredito do Sentinel</div>'
-        f'<div style="font-size:30px;font-weight:700;color:{color}">{e.verdict}</div></div>'
-        f'<div><div style="color:{TEXT_SECONDARY};font-size:13px">Rótulo real</div>'
-        f'<div style="font-size:30px;font-weight:700;color:{label_color}">{e.label}</div>{scenario}</div>'
-        "</div>"
-        f'<div style="margin-top:8px">{mark}</div>'
-    )
-
-
 def _latest(e: LiveEvent) -> None:
     a, f = e.assessment, e.features
     color = LEVEL_COLORS[a.level]
@@ -261,7 +327,7 @@ def _latest(e: LiveEvent) -> None:
         st.markdown(
             panel(
                 f"Transação #{e.seq} · {e.received_at:%H:%M:%S}",
-                _verdict_html(e)
+                verdict_html(e)
                 + f'<div style="margin-top:20px">{score_badge(a.risk_score, a.level)}</div>'
                 + f'<div style="margin-top:12px">{level_badge(a.level)} '
                 f'<span style="color:{color};font-weight:700;margin-left:6px">{ACTION_LABEL[a.action]}</span></div>'
@@ -270,6 +336,7 @@ def _latest(e: LiveEvent) -> None:
             ),
             unsafe_allow_html=True,
         )
+    left.button("Analisar", key="live_analyze", on_click=_open_event, args=(e,), type="primary", width="stretch")
     mid.markdown(panel("Dados da transação", facts_grid(facts)), unsafe_allow_html=True)
     right.markdown(panel("Motivos", reasons_list(a.reasons, color)), unsafe_allow_html=True)
 
@@ -415,8 +482,9 @@ def _style_feed(display: pd.DataFrame) -> pd.DataFrame:
     return styles
 
 
-def _feed(frame) -> None:
+def _feed(frame, events: list[LiveEvent]) -> None:
     st.subheader(f"Feed de transações (últimas {min(FEED_ROWS, len(frame))})")
+    st.caption("Clique numa linha para analisar a transação numa janela; o fluxo pausa enquanto ela estiver aberta.")
     table = frame.head(FEED_ROWS).drop(columns=["lat", "lon"])
     table["Ação"] = table["Ação"].map(ACTION_LABEL)
     styled = table.style.format(
@@ -428,7 +496,15 @@ def _feed(frame) -> None:
             "Decisão (ms)": _fmt_ms,
         }
     ).apply(_style_feed, axis=None)
-    st.dataframe(styled, hide_index=True, key="live_feed")
+    key = f"live_feed_{st.session_state.get(NONCE_KEY, 0)}"
+    shown = events[::-1][:FEED_ROWS]  # mesma ordem da tabela: mais recente primeiro
+    st.dataframe(
+        styled,
+        hide_index=True,
+        key=key,
+        on_select=functools.partial(_pick_row, key, shown),
+        selection_mode="single-row",
+    )
 
 
 # ----------------------------------------------------------------------
@@ -438,6 +514,11 @@ def _feed(frame) -> None:
 
 def _dashboard(running: bool) -> None:
     """Corpo ao vivo: com a transmissão ligada, gera uma transação por execução."""
+    # Um clique no feed ou em "Analisar" reexecuta só este fragmento; a janela
+    # é desenhada pela página, então pede-se o redesenho inteiro ANTES de
+    # gerar qualquer transação.
+    if st.session_state.pop(OPEN_REQUEST_KEY, False):
+        st.rerun()
     if running:
         _generate()
     events: list[LiveEvent] = st.session_state.get(EVENTS_KEY, [])
@@ -471,7 +552,7 @@ def _dashboard(running: bool) -> None:
 
     _quality(summary, events)
     _reasons(events)
-    _feed(frame)
+    _feed(frame, events)
 
 
 def render():
@@ -510,5 +591,12 @@ def render():
         )  # fmt: skip
         s2.slider("Fraudes no fluxo (%)", 0, 100, 20, step=5, key=K_FRAUD)
 
+    # com a janela aberta o fluxo pausa: sem ciclo e sem gerar. O botão
+    # "Transmitir ao vivo" não é tocado, então fechar retoma do mesmo ponto.
+    event = st.session_state.get(DIALOG_KEY)
+    active = running and event is None
     # só o painel é redesenhado a cada transação; desligado, não há ciclo
-    st.fragment(_dashboard, run_every=interval if running else None)(running)
+    st.fragment(_dashboard, run_every=interval if active else None)(active)
+
+    if event is not None:
+        _event_dialog(event)
