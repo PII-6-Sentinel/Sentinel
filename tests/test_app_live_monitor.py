@@ -11,12 +11,13 @@ Os pontos que importam:
   batem com as transações; nada é gravado no banco.
 """
 
+import dataclasses
 import random
 import sys
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
 
@@ -24,13 +25,15 @@ APP_DIR = Path(__file__).resolve().parent.parent / "app"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
+import investigation as inv  # noqa: E402
 import live_monitor as lm  # noqa: E402
 import risk_analysis as ra  # noqa: E402
 from src.risk.new_transaction import score_new_transaction  # noqa: E402
 from src.synthetic.generator import CONTACTLESS_LIMIT_BRL, MAX_PLAUSIBLE_SPEED_KMH  # noqa: E402
 from src.synthetic.geo_reference import distance_km  # noqa: E402
 from src.synthetic.live_generator import generate_live_transaction  # noqa: E402
-from src.synthetic.models import Channel, Customer, FraudScenario, Transaction  # noqa: E402
+from src.synthetic.models import AnalystDecision, Channel, Customer, FraudScenario, Transaction  # noqa: E402
+from tests.apptest_helpers import close_dialog, dataframe, dialog_title, select_row  # noqa: E402
 
 APP = str(APP_DIR / "app.py")
 
@@ -245,3 +248,208 @@ def test_fraudulent_verdicts_raise_an_alert(page):
     assert all("fraudulenta" in t for t in toasts)
     # curto: com 3 linhas o Streamlit mostra um "view more" que não acrescenta nada
     assert all(len(t) <= 80 for t in toasts)
+
+
+# ----------------------------------------------------------------------
+# texto "por que o motor acertou/errou" (função pura)
+# ----------------------------------------------------------------------
+
+
+def _with_outcome(event, is_fraud: bool, action: str, risk_score: int, scenario: str, reasons=None):
+    """Um evento real com o rótulo e o veredito forçados (para os 4 casos)."""
+    level = {"aprovar": "baixo", "revisar": "médio", "bloquear": "alto"}[action]
+    assessment = dataclasses.replace(
+        event.assessment,
+        action=action,
+        level=level,
+        risk_score=risk_score,
+        reasons=event.assessment.reasons if reasons is None else reasons,
+    )
+    return dataclasses.replace(event, is_fraud=is_fraud, scenario=scenario, assessment=assessment)
+
+
+@pytest.fixture(scope="module")
+def sample_event(db, risk_engine):
+    return _stream(db, risk_engine, 1, 0.0)[0]
+
+
+def _cases(event):
+    geo = FraudScenario.ANOMALIA_GEOGRAFICA.value
+    far = ["Localização incomum: 900 km da residência"]
+    return {
+        "falso_positivo": _with_outcome(event, False, "revisar", 55, lm.NORMAL, far),
+        "falso_negativo": _with_outcome(event, True, "aprovar", 29, geo, ["Dispositivo não confiável"]),
+        "acerto_fraude": _with_outcome(event, True, "bloquear", 93, geo, ["Viagem impossível: 5.000 km/h entre duas compras"]),
+        "acerto_legitima": _with_outcome(event, False, "aprovar", 3, lm.NORMAL, []),
+    }
+
+
+def test_explanation_of_each_outcome_uses_only_the_event(sample_event):
+    cases = _cases(sample_event)
+    title, text = inv.explain_outcome(cases["falso_positivo"])
+    assert "falso positivo" in title and "compra legítima" in text and "fraudulenta" in text
+    assert "Risk Score 55" in text and "Localização incomum: 900 km da residência" in text
+
+    title, text = inv.explain_outcome(cases["falso_negativo"])
+    assert "fraude aprovada" in title and "anomalia geográfica" in text
+    assert "Risk Score 29" in text and "insuficientes" in text and "Dispositivo não confiável" in text
+
+    silent = _with_outcome(sample_event, True, "aprovar", 4, FraudScenario.HORARIO_ATIPICO.value, [])
+    assert "Nenhum sinal disparou" in inv.explain_outcome(silent)[1]
+
+    title, text = inv.explain_outcome(cases["acerto_fraude"])
+    assert title == "Por que o motor acertou" and "sinalizada" in text and "Viagem impossível" in text
+    title, text = inv.explain_outcome(cases["acerto_legitima"])
+    assert title == "Por que o motor acertou" and "legítima aprovada" in text and "Risk Score 3" in text
+
+
+def test_window_content_helpers(db, sample_event):
+    labels = [k for k, _ in inv.event_facts(sample_event)]
+    assert labels == [
+        "Cliente", "Valor", "Cidade da compra", "Residência", "Data e horário", "Dispositivo", "Canal e pagamento",
+        "Tempo de decisão",
+    ]  # fmt: skip
+    assert len(inv.event_features(sample_event)) >= 6
+    home = inv.customer_home(db.url.database, sample_event.customer_id)
+    with Session(db) as s:
+        customer = s.get(Customer, sample_event.customer_id)
+        assert home == (customer.home_lat, customer.home_lon)
+    row = inv.event_map_row(sample_event, home)
+    assert (row["tx_lat"], row["tx_lon"], row["city"]) == (sample_event.lat, sample_event.lon, sample_event.city)
+
+
+# ----------------------------------------------------------------------
+# janela da transação ao vivo (AppTest)
+# ----------------------------------------------------------------------
+
+
+def _title(seq: int) -> str:
+    return f"Transação ao vivo #{seq}"
+
+
+def _events(at: AppTest) -> list:
+    return at.session_state["live_events"] if "live_events" in at.session_state else []
+
+
+def _html(at: AppTest) -> str:
+    return " ".join(m.value for m in at.markdown) + " ".join(c.value for c in at.caption)
+
+
+def _db_counts(db) -> tuple[int, int]:
+    """(transações, decisões do analista) no banco."""
+    with Session(db) as s:
+        decisions = 0
+        if inspect(db).has_table(AnalystDecision.__tablename__):
+            decisions = s.scalar(select(func.count()).select_from(AnalystDecision))
+        return s.scalar(select(func.count()).select_from(Transaction)), decisions
+
+
+def test_selecting_a_feed_row_opens_that_event_and_pauses_the_stream(page):
+    _burst(page)
+    page.toggle(key="live_running").set_value(True).run()
+    before = [e.seq for e in _events(page)]
+    shown_seq = int(dataframe(page, "live_feed").value["#"].iloc[3])
+
+    select_row(page, "live_feed", 3)
+
+    assert not page.exception
+    assert page.session_state["live_dialog_event"].seq == shown_seq
+    assert dialog_title(page) == _title(shown_seq)
+    assert [e.seq for e in _events(page)] == before  # abrir não gera nem perde
+    page.run()
+    page.run()  # reexecuções com a janela aberta: o fluxo está parado
+    assert [e.seq for e in _events(page)] == before
+    assert dialog_title(page) == _title(shown_seq)
+    assert page.toggle(key="live_running").value is True  # o botão não foi mexido
+
+
+def test_closing_the_window_resumes_the_stream_without_losing_or_doubling(page):
+    _burst(page)
+    page.toggle(key="live_running").set_value(True).run()
+    select_row(page, "live_feed", 0)
+    during = [e.seq for e in _events(page)]
+    feed_key = dataframe(page, "live_feed").key
+
+    close_dialog(page)
+
+    after = [e.seq for e in _events(page)]
+    assert dialog_title(page) is None and "live_dialog_event" not in page.session_state
+    assert page.toggle(key="live_running").value is True
+    assert after == during + [during[-1] + 1]  # retoma com UMA transação nova, em sequência
+    assert dataframe(page, "live_feed").key != feed_key  # o feed volta sem linha marcada
+    page.run()
+    assert dialog_title(page) is None
+    assert [e.seq for e in _events(page)] == after + [after[-1] + 1]
+
+
+def test_a_stopped_stream_stays_stopped_after_closing(page):
+    _burst(page)
+    select_row(page, "live_feed", 2)
+    close_dialog(page)
+    assert page.toggle(key="live_running").value is False
+    assert len(_events(page)) == 10
+
+
+def test_analyze_button_opens_the_latest_transaction(page):
+    _burst(page)
+    latest = _events(page)[-1]
+    page.button(key="live_analyze").click().run()
+    assert not page.exception
+    assert dialog_title(page) == _title(latest.seq)
+    assert page.session_state["live_dialog_event"] == latest
+
+
+def test_clearing_the_stream_forgets_the_open_event(page):
+    _burst(page)
+    select_row(page, "live_feed", 0)
+    close_dialog(page)
+    next(b for b in page.button if b.label == "Limpar fluxo").click().run()
+    assert "live_dialog_event" not in page.session_state and dialog_title(page) is None
+
+
+def test_the_window_is_read_only_and_writes_nothing(page, db):
+    before = _db_counts(db)
+    _burst(page)
+    select_row(page, "live_feed", 1)
+    assert "Somente análise" in _html(page)
+    assert not {"tx_approve", "tx_block", "tx_undo"} & {b.key for b in page.button}
+    assert not [b for b in page.button if "Aprovar" in b.label or "Bloquear" in b.label]
+    close_dialog(page)
+    assert _db_counts(db) == before
+
+
+def test_window_has_the_score_reasons_record_map_and_features(page):
+    _burst(page)
+    select_row(page, "live_feed", 0)
+    event = page.session_state["live_dialog_event"]
+    text = _html(page)
+    for expected in (
+        "Risk Score final", "Score do ML", "Score das regras", "Veredito × rótulo real", "Motivos do motor",
+        "Ficha da transação", "Tempo de decisão", "Principais características", "Cenário real",
+        event.customer_name, event.city, event.home_city, event.scenario_label,
+    ):  # fmt: skip
+        assert expected in text, expected
+    for reason in event.assessment.reasons:
+        assert reason in text
+
+
+@pytest.mark.parametrize(
+    "case, verdict, label, mark",
+    [
+        ("falso_positivo", "Fraudulenta", "Legítima", "✗ errou"),
+        ("falso_negativo", "Legítima", "Fraude", "✗ errou"),
+        ("acerto_fraude", "Fraudulenta", "Fraude", "✓ acertou"),
+        ("acerto_legitima", "Legítima", "Legítima", "✓ acertou"),
+    ],
+)
+def test_window_shows_verdict_label_and_hit_for_each_case(page, sample_event, case, verdict, label, mark):
+    event = _cases(sample_event)[case]
+    page.session_state["live_events"] = [event]
+    page.session_state["live_dialog_event"] = event
+    page.run()
+    assert not page.exception
+    assert dialog_title(page) == _title(event.seq)
+    window = next(m.value for m in page.markdown if "Veredito × rótulo real" in m.value and "Veredito do Sentinel" in m.value)
+    assert f">{verdict}</div>" in window and f">{label}</div>" in window and mark in window
+    title, text = inv.explain_outcome(event)
+    assert title in _html(page) and text in _html(page)
