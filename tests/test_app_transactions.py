@@ -13,11 +13,9 @@ por `SENTINEL_DB_PATH` — nunca o data/synthetic/sentinel.db real.
 import json
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pandas as pd
 import pytest
-import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 APP_DIR = Path(__file__).resolve().parent.parent / "app"
@@ -26,6 +24,7 @@ if str(APP_DIR) not in sys.path:
 
 import risk_analysis as ra  # noqa: E402
 import ui  # noqa: E402
+from tests.apptest_helpers import close_dialog, dataframe, dialog_title, select_row  # noqa: E402
 
 APP = str(APP_DIR / "app.py")
 RUN_LABEL = "Executar análise de risco"
@@ -91,13 +90,23 @@ def test_conjunto_filter_opens_on_the_test_customers(page):
     _button(page, RUN_LABEL).click().run()
     assert page.multiselect(key="tx_f_split").value == ["teste"]
     frame = page.session_state["risk_analysis"].frame
-    table = page.dataframe[0].value
+    table = _table(page)
     assert len(table) == (frame["conjunto"] == "teste").sum() < len(frame)
     assert set(table["Conjunto"]) == {"teste"}
 
 
 def _table(at: AppTest):
-    return at.dataframe[0].value
+    """A tabela principal (a mini-tabela da fila vem antes dela na página)."""
+    return dataframe(at, "tx_table").value
+
+
+def _lookup(at: AppTest, text: str) -> AppTest:
+    at.text_input(key="tx_lookup").set_value(text)
+    return _button(at, "Abrir investigação").click().run()
+
+
+def _title(tx_id: int) -> str:
+    return f"Investigação da transação #{tx_id}"
 
 
 # ----------------------------------------------------------------------
@@ -309,7 +318,7 @@ def test_filters_combine_and_empty_result_is_handled(analyzed, analysis_calls):
 
 
 # ----------------------------------------------------------------------
-# painel de investigação
+# janela de investigação
 # ----------------------------------------------------------------------
 
 
@@ -318,16 +327,20 @@ def _pick(at: AppTest, level: str) -> int:
     return int(frame[frame["level"] == level]["transaction_id"].iloc[0])
 
 
-def test_no_panel_until_a_transaction_is_chosen(analyzed):
-    assert "Selecione uma transação na tabela" in _texts(analyzed)
+def test_no_window_until_a_transaction_is_chosen(analyzed):
+    assert dialog_title(analyzed) is None
+    assert "tx_dialog_id" not in analyzed.session_state
+    assert "Clique numa linha" in _texts(analyzed)
+    assert "Selecione uma transação na tabela" not in _texts(analyzed)  # o painel fixo saiu
     assert not any("Investigação da transação" in s.value for s in analyzed.subheader)
 
 
-def test_lookup_by_id_opens_the_panel_with_everything_the_investigator_needs(analyzed, analysis_calls):
+def test_lookup_by_id_opens_the_window_with_everything_the_investigator_needs(analyzed, analysis_calls):
     tx_id = _pick(analyzed, "alto")
-    analyzed.text_input(key="tx_lookup").set_value(str(tx_id)).run()
+    _lookup(analyzed, str(tx_id))
     assert not analyzed.exception
-    assert f"Investigação da transação #{tx_id}" in [s.value for s in analyzed.subheader]
+    assert dialog_title(analyzed) == _title(tx_id)
+    assert analyzed.session_state["tx_dialog_id"] == tx_id
 
     row = _frame(analyzed).set_index("transaction_id").loc[tx_id]
     text = _texts(analyzed)
@@ -340,6 +353,8 @@ def test_lookup_by_id_opens_the_panel_with_everything_the_investigator_needs(ana
         "Data e horário",
         "Local habitual",
         "Motivos do score",
+        "Decisão do analista",
+        "Rótulo da simulação",
     ):
         assert expected in text, expected
 
@@ -347,12 +362,13 @@ def test_lookup_by_id_opens_the_panel_with_everything_the_investigator_needs(ana
     assert "Risk Score final" in cards and "Score do ML" in cards and "Score das regras" in cards
     assert f"nível {row['level']}" in cards
     assert len(analyzed.get("plotly_chart")) == 3  # painel (2) + mapa da transação; a matriz é HTML
+    assert analyzed.button(key="tx_approve") and analyzed.button(key="tx_block")
     assert analysis_calls["n"] == 1
 
 
-def test_panel_lists_the_reasons_the_engine_gives(analyzed):
+def test_window_lists_the_reasons_the_engine_gives(analyzed):
     tx_id = _pick(analyzed, "alto")
-    analyzed.text_input(key="tx_lookup").set_value(str(tx_id)).run()
+    _lookup(analyzed, str(tx_id))
     reasons = ra.investigate(analyzed.session_state["risk_analysis"], tx_id).assessment.reasons
     assert reasons
     text = _texts(analyzed)
@@ -360,12 +376,12 @@ def test_panel_lists_the_reasons_the_engine_gives(analyzed):
         assert reason in text
 
 
-def test_panel_shows_the_amount_and_the_customer_average_in_the_fact_sheet(analyzed):
+def test_window_shows_the_amount_and_the_customer_average_in_the_fact_sheet(analyzed):
     """A ficha é HTML (o bloco não passa pelo parser de fórmulas), então o `R$`
     vai sem barra — escapar mostraria a barra na tela.
     """
     tx_id = _pick(analyzed, "alto")
-    analyzed.text_input(key="tx_lookup").set_value(str(tx_id)).run()
+    _lookup(analyzed, str(tx_id))
     row = _frame(analyzed).set_index("transaction_id").loc[tx_id]
     sheet = next(m.value for m in analyzed.markdown if "Ficha da transação" in m.value)
     assert ui.fmt_brl(row["amount"]) in sheet
@@ -375,19 +391,31 @@ def test_panel_shows_the_amount_and_the_customer_average_in_the_fact_sheet(analy
     assert chr(92) + "$" not in sheet
 
 
-def test_unknown_or_invalid_id_warns_instead_of_breaking(analyzed):
-    for bad in ("999999999", "abc"):
-        analyzed.text_input(key="tx_lookup").set_value(bad).run()
-        assert not analyzed.exception
-        assert any("Não encontrei a transação" in w.value for w in analyzed.warning)
-        assert not any("Investigação da transação" in s.value for s in analyzed.subheader)
+@pytest.mark.parametrize("bad", ["999999999", "abc"])
+def test_unknown_or_invalid_id_warns_and_opens_nothing(analyzed, bad):
+    _lookup(analyzed, bad)
+    assert not analyzed.exception
+    assert any("Não encontrei a transação" in w.value and bad in w.value for w in analyzed.warning)
+    assert dialog_title(analyzed) is None and "tx_dialog_id" not in analyzed.session_state
+
+
+def test_an_empty_search_does_nothing(analyzed):
+    _lookup(analyzed, "   ")
+    assert dialog_title(analyzed) is None
+    assert not any("Não encontrei" in w.value for w in analyzed.warning)
+
+
+def test_search_accepts_the_hash_prefix(analyzed):
+    tx_id = _pick(analyzed, "médio")
+    _lookup(analyzed, f"#{tx_id}")
+    assert dialog_title(analyzed) == _title(tx_id)
 
 
 def test_map_has_residence_purchase_and_the_line_between_them(analyzed):
     tx_id = _pick(analyzed, "alto")
-    analyzed.text_input(key="tx_lookup").set_value(str(tx_id)).run()
+    _lookup(analyzed, str(tx_id))
     figures = [json.loads(el.proto.spec)["data"] for el in analyzed.get("plotly_chart")]
-    traces = next(data for data in figures if data[0].get("mode") == "lines")  # a outra é a matriz de confusão
+    traces = next(data for data in figures if data[0].get("mode") == "lines")
     assert [t["mode"] for t in traces] == ["lines", "markers", "markers"]
     row = _frame(analyzed).set_index("transaction_id").loc[tx_id]
     assert traces[1]["lat"] == [row["home_lat"]] and traces[1]["lon"] == [row["home_lon"]]
@@ -397,51 +425,61 @@ def test_map_has_residence_purchase_and_the_line_between_them(analyzed):
 
 
 # ----------------------------------------------------------------------
-# seleção de linha da tabela (o AppTest não simula o clique: o `st.dataframe`
-# é substituído por um dublê que devolve a seleção, e o resto roda de verdade)
+# linha da tabela e fechamento (eventos do navegador: ver apptest_helpers)
 # ----------------------------------------------------------------------
 
 
-def _select_row(monkeypatch, position: int):
-    original = st.dataframe
-
-    def fake(*args, **kwargs):
-        original(*args, **kwargs)
-        return SimpleNamespace(selection=SimpleNamespace(rows=[position], columns=[], cells=[]))
-
-    monkeypatch.setattr(st, "dataframe", fake)
-
-
-def test_selecting_a_row_opens_the_panel_for_that_transaction(monkeypatch, analyzed):
-    _select_row(monkeypatch, 3)
-    analyzed.run()
-    assert not analyzed.exception
+def test_clicking_a_row_opens_the_window_for_that_transaction(analyzed):
     expected = int(_table(analyzed)["ID"].iloc[3])
-    assert f"Investigação da transação #{expected}" in [s.value for s in analyzed.subheader]
-
-
-def test_selection_follows_the_filtered_table_not_the_full_one(monkeypatch, analyzed):
-    analyzed.multiselect(key="tx_f_level").set_value(["médio"]).run()
-    _select_row(monkeypatch, 0)
-    analyzed.run()
-    first_medium = int(_table(analyzed)["ID"].iloc[0])
-    assert (_frame(analyzed).set_index("transaction_id").loc[first_medium, "level"]) == "médio"
-    assert f"Investigação da transação #{first_medium}" in [s.value for s in analyzed.subheader]
-
-
-def test_a_stale_selection_beyond_the_filtered_rows_is_ignored(monkeypatch, analyzed):
-    analyzed.multiselect(key="tx_f_level").set_value(["alto"]).run()
-    _select_row(monkeypatch, 10_000)
-    analyzed.run()
+    select_row(analyzed, "tx_table", 3)
     assert not analyzed.exception
-    assert not any("Investigação da transação" in s.value for s in analyzed.subheader)
+    assert dialog_title(analyzed) == _title(expected)
 
 
-def test_typed_id_wins_over_the_selected_row(monkeypatch, analyzed):
-    _select_row(monkeypatch, 0)
-    typed = _pick(analyzed, "médio")
-    analyzed.text_input(key="tx_lookup").set_value(str(typed)).run()
-    assert f"Investigação da transação #{typed}" in [s.value for s in analyzed.subheader]
+def test_the_row_follows_the_filtered_table_not_the_full_one(analyzed):
+    analyzed.multiselect(key="tx_f_level").set_value(["médio"]).run()
+    first_medium = int(_table(analyzed)["ID"].iloc[0])
+    assert _frame(analyzed).set_index("transaction_id").loc[first_medium, "level"] == "médio"
+    select_row(analyzed, "tx_table", 0)
+    assert dialog_title(analyzed) == _title(first_medium)
+
+
+def test_a_selection_beyond_the_filtered_rows_is_ignored(analyzed):
+    analyzed.multiselect(key="tx_f_level").set_value(["alto"]).run()
+    select_row(analyzed, "tx_table", 10_000)
+    assert not analyzed.exception
+    assert dialog_title(analyzed) is None
+
+
+def test_closing_the_window_does_not_reopen_it_on_later_reruns(analyzed, analysis_calls):
+    select_row(analyzed, "tx_table", 0)
+    assert dialog_title(analyzed) is not None
+    close_dialog(analyzed)
+    assert dialog_title(analyzed) is None and "tx_dialog_id" not in analyzed.session_state
+    analyzed.run()
+    assert dialog_title(analyzed) is None
+    analyzed.multiselect(key="tx_f_level").set_value(["alto"]).run()  # outra interação qualquer
+    assert dialog_title(analyzed) is None
+    assert analysis_calls["n"] == 1
+
+
+def test_the_same_row_can_be_opened_again_after_closing(analyzed):
+    key_before = dataframe(analyzed, "tx_table").key
+    tx_id = int(_table(analyzed)["ID"].iloc[0])
+    select_row(analyzed, "tx_table", 0)
+    close_dialog(analyzed)
+    # a tabela volta com outra chave, sem a linha marcada
+    assert dataframe(analyzed, "tx_table").key != key_before
+    select_row(analyzed, "tx_table", 0)
+    assert dialog_title(analyzed) == _title(tx_id)
+
+
+def test_clearing_the_result_forgets_the_open_transaction(analyzed):
+    _lookup(analyzed, str(_pick(analyzed, "alto")))
+    close_dialog(analyzed)
+    _button(analyzed, CLEAR_LABEL).click().run()
+    _button(analyzed, RUN_LABEL).click().run()
+    assert dialog_title(analyzed) is None
 
 
 # ----------------------------------------------------------------------
@@ -496,11 +534,12 @@ def test_dashboard_shows_days_by_level_the_high_risk_map_and_the_top_suspects(an
     assert sum(b.label == "Investigar" for b in analyzed.button) == 5
 
 
-def test_investigate_button_opens_that_suspect(analyzed):
+def test_investigate_button_opens_that_suspect_at_once(analyzed, analysis_calls):
     tx_id = int(ra.top_suspects(analyzed.session_state["risk_analysis"].frame, 1)["transaction_id"].iloc[0])
     analyzed.button(key=f"tx_suspect_{tx_id}").click().run()
-    assert analyzed.text_input(key="tx_lookup").value == str(tx_id)
-    assert f"Investigação da transação #{tx_id}" in [s.value for s in analyzed.subheader]
+    assert analyzed.session_state["tx_dialog_id"] == tx_id
+    assert dialog_title(analyzed) == _title(tx_id)
+    assert analysis_calls["n"] == 1
 
 
 def test_daily_levels_counts_every_transaction_once():
