@@ -574,8 +574,9 @@ foram ajustados para que os cenários "dêem certo".
 
    O peso escolhido vai de 30% a 70% de regras, e o limiar de revisão de
    18 a 35. O que se mantém: o motor fica entre 0,65 e 0,75 de PR-AUC e
-   supera as regras sozinhas em 4 das 5 seeds. Os números da seed 42 não
-   são "o" resultado do motor, são um sorteio.
+   supera as regras sozinhas nas 5 seeds; já o modelo de ML isolado ele só
+   supera em 3 delas (7, 123 e 99). Os números da seed 42 não são "o"
+   resultado do motor, são um sorteio.
 7. **`ml_score` não é probabilidade calibrada** (`class_weight`
    balanceado infla as probabilidades da classe minoritária).
 8. **`dispositivo_novo` continua fácil de separar.** O gerador sempre cria
