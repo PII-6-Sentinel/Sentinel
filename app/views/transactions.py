@@ -10,16 +10,24 @@ quem avalia).
 O resultado fica em `st.session_state`, então filtros e seleção de linha
 reexecutam apenas o script (barato), nunca a análise.
 
-O motor RECOMENDA; o analista DECIDE: o painel de investigação tem os
+O motor RECOMENDA; o analista DECIDE: a janela de investigação tem os
 botões Aprovar / Bloquear, e a "Fila do analista" reúne o que o motor não
 aprovou e ainda espera decisão. As decisões ficam gravadas no banco, numa
 tabela própria (`app/decisions.py`) — a análise em si continua sem gravar
 nada, e decidir não a reexecuta.
 
+A investigação abre numa janela (`st.dialog`) na hora, de qualquer ponto de
+entrada: os casos mais suspeitos, a fila, uma linha de tabela ou o ID. O ID
+aberto fica em `st.session_state` e sai de lá quando a janela é fechada
+(`on_dismiss`). As tabelas abrem a janela pelo CALLBACK da seleção, não pelo
+estado dela: uma linha que continua marcada não reabre nada.
+
 Toda a lógica vive em `app/risk_analysis.py` (que usa `src/risk/`) e em
 `app/decisions.py`; aqui só há orquestração e exibição (componentes visuais
 em `app/ui.py`).
 """
+
+import functools
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -36,10 +44,12 @@ from decisions import (
     load_decisions,
     next_in_queue,
     record_decision,
+    review_queue,
     status_counts,
     undo_decision,
     with_status,
 )
+from investigation import facts_panel, reasons_panel, render_map, score_card
 from risk_analysis import (
     ACTIONS,
     LEVELS,
@@ -72,27 +82,28 @@ from ui import (
     confusion_matrix_html,
     empty_state,
     esc,
-    facts_grid,
     fmt_brl,
     fmt_int,
     fmt_km,
     fmt_pct,
     fmt_seconds,
     html_table,
-    level_badge,
-    location_map,
     metrics_caveat,
     panel,
-    reasons_list,
     simulation_notice,
     style_levels,
 )
 
-from src.risk.engine import ACTION_BY_LEVEL, ACTION_DESCRIPTION
+from src.risk.engine import ACTION_BY_LEVEL
 
 RESULT_KEY = "risk_analysis"
 RUN_FLAG = "tx_run_requested"
 DECISION_MSG_KEY = "tx_decision_msg"
+DIALOG_KEY = "tx_dialog_id"  # transação aberta na janela de investigação
+NONCE_KEY = "tx_table_nonce"  # muda ao fechar a janela: as tabelas voltam sem linha marcada
+LOOKUP_ERROR_KEY = "tx_lookup_error"
+QUEUE_TOAST_KEY = "tx_queue_filtered"  # "Ver fila completa" pediu o aviso de quantas ficaram
+QUEUE_PREVIEW = 10
 SIMULATION_NOTICE = PROTOTYPE_NOTICE
 
 SCENARIO_LABEL = {
@@ -162,10 +173,45 @@ def _render_step_log(result: AnalysisResult) -> None:
 def _request_run() -> None:
     """Callback do botão: a análise só roda no clique (o flag vale uma execução)."""
     st.session_state[RUN_FLAG] = True
+    st.session_state.pop(DIALOG_KEY, None)
 
 
 def _clear_result() -> None:
     st.session_state.pop(RESULT_KEY, None)
+    st.session_state.pop(DIALOG_KEY, None)
+
+
+# ----------------------------------------------------------------------
+# abrir e fechar a investigação
+# ----------------------------------------------------------------------
+
+
+def _open_investigation(transaction_id: int | None) -> None:
+    """Ponto de entrada único: todo botão, linha ou busca passa por aqui."""
+    if transaction_id is not None:
+        st.session_state[DIALOG_KEY] = int(transaction_id)
+
+
+def _close_dialog() -> None:
+    """A janela foi fechada (X, clique fora ou Esc). Esquece o ID — nenhum
+    rerun seguinte reabre — e troca a chave das tabelas, para a mesma linha
+    poder ser clicada de novo.
+    """
+    st.session_state.pop(DIALOG_KEY, None)
+    st.session_state[NONCE_KEY] = st.session_state.get(NONCE_KEY, 0) + 1
+
+
+def _table_key(name: str) -> str:
+    return f"{name}_{st.session_state.get(NONCE_KEY, 0)}"
+
+
+def _pick_row(key: str, ids: list[int]) -> None:
+    """Callback da seleção de linha. `ids` são os da tabela como foi desenhada
+    (o que a pessoa estava vendo quando clicou).
+    """
+    rows = st.session_state[key].selection.rows
+    if rows and rows[0] < len(ids):
+        _open_investigation(ids[rows[0]])
 
 
 # ----------------------------------------------------------------------
@@ -235,6 +281,7 @@ def _render_summary(result: AnalysisResult) -> None:
 # ----------------------------------------------------------------------
 
 DASHBOARD_SUSPECTS = 5
+QUEUE_EMPTY = "Fila vazia: todas as transações sinalizadas já têm decisão do analista."
 
 
 def _daily_chart(result: AnalysisResult) -> go.Figure:
@@ -303,11 +350,6 @@ def _risk_map(result: AnalysisResult) -> go.Figure:
     return fig
 
 
-def _investigate_callback(transaction_id: int) -> None:
-    """Botão "Investigar" (ou "Abrir próxima da fila"): preenche a busca por ID."""
-    st.session_state["tx_lookup"] = str(transaction_id)
-
-
 def _suspect_card(result: AnalysisResult, row) -> str:
     a = investigate(result, int(row["transaction_id"])).assessment
     color = LEVEL_COLORS[a.level]
@@ -343,7 +385,7 @@ def _render_dashboard(result: AnalysisResult) -> None:
             st.button(
                 "Investigar",
                 key=f"tx_suspect_{int(row['transaction_id'])}",
-                on_click=_investigate_callback,
+                on_click=_open_investigation,
                 args=(int(row["transaction_id"]),),
                 width="stretch",
             )
@@ -355,9 +397,44 @@ def _render_dashboard(result: AnalysisResult) -> None:
 
 
 def _show_queue_in_table() -> None:
-    """Filtra a tabela para a fila (de todos os clientes, não só os de teste)."""
+    """Filtra a tabela para a fila INTEIRA: de todos os clientes (não só os de
+    teste) e sem os outros filtros, que esconderiam parte dela.
+    """
     st.session_state["tx_f_status"] = list(QUEUE_STATUSES)
-    st.session_state["tx_f_split"] = []
+    for key in ("tx_f_split", "tx_f_level", "tx_f_action", "tx_f_profile", "tx_f_customer"):
+        st.session_state[key] = []
+    st.session_state.pop("tx_f_amount", None)
+    st.session_state[QUEUE_TOAST_KEY] = True
+
+
+def _render_queue_preview(frame: pd.DataFrame) -> None:
+    """As transações mais arriscadas que esperam o analista, clicáveis."""
+    queue = review_queue(frame).head(QUEUE_PREVIEW)
+    ids = [int(i) for i in queue["transaction_id"]]
+    st.markdown(
+        f'<div class="sx-section-title">As {len(queue)} mais arriscadas que esperam decisão</div>', unsafe_allow_html=True
+    )
+    st.caption("Clique numa linha para abrir a investigação.")
+    display = pd.DataFrame(
+        {
+            "ID": ids,
+            "Cliente": queue["customer"].to_numpy(),
+            "Valor": queue["amount"].to_numpy(),
+            "Cidade": queue["city"].to_numpy(),
+            "Data/hora": queue["timestamp"].to_numpy(),
+            "Risk Score": queue["risk_score"].to_numpy(),
+            "Nível": queue["level"].to_numpy(),
+            "Status": queue["status"].to_numpy(),
+        }
+    )
+    key = _table_key("tx_queue_rows")
+    st.dataframe(
+        _styled(display),
+        hide_index=True,
+        key=key,
+        on_select=functools.partial(_pick_row, key, ids),
+        selection_mode="single-row",
+    )
 
 
 def _render_queue(frame: pd.DataFrame) -> None:
@@ -393,13 +470,15 @@ def _render_queue(frame: pd.DataFrame) -> None:
         "Abrir próxima da fila",
         type="primary",
         key="tx_queue_next",
-        on_click=_investigate_callback,
+        on_click=_open_investigation,
         args=(next_id,),
         disabled=next_id is None,
     )
-    table_col.button("Ver fila na tabela", key="tx_queue_table", on_click=_show_queue_in_table)
+    table_col.button("Ver fila completa na tabela", key="tx_queue_table", on_click=_show_queue_in_table)
     if next_id is None:
-        st.success("Fila vazia: todas as transações sinalizadas já têm decisão do analista.", icon=":material/task_alt:")
+        st.success(QUEUE_EMPTY, icon=":material/task_alt:")
+    else:
+        _render_queue_preview(frame)
 
 
 # ----------------------------------------------------------------------
@@ -438,7 +517,7 @@ def _render_filters(frame: pd.DataFrame):
             STATUSES,
             key="tx_f_status",
             placeholder="Todos",
-            help="Recomendação do motor somada à decisão do analista. \"Ver fila na tabela\" seleciona os dois "
+            help="Recomendação do motor somada à decisão do analista. \"Ver fila completa na tabela\" seleciona os dois "
             "status que esperam o analista.",
         )
 
@@ -454,9 +533,15 @@ def _render_filters(frame: pd.DataFrame):
     )
 
 
-def _render_table(view):
-    """Tabela ordenada por Risk Score decrescente; devolve a linha selecionada
-    (posição em `view`) ou None.
+def _styled(display: pd.DataFrame):
+    return display.style.format(
+        {"Valor": fmt_brl, "Data/hora": lambda t: pd.Timestamp(t).strftime("%d/%m/%Y %H:%M")}
+    ).apply(style_levels, axis=None)
+
+
+def _render_table(view) -> None:
+    """Tabela ordenada por Risk Score decrescente; clicar numa linha abre a
+    janela de investigação.
     """
     display = pd.DataFrame(
         {
@@ -473,24 +558,19 @@ def _render_table(view):
             "Conjunto": view["conjunto"].to_numpy(),
         }
     )
-    styled = display.style.format(
-        {"Valor": fmt_brl, "Data/hora": lambda t: pd.Timestamp(t).strftime("%d/%m/%Y %H:%M")}
-    ).apply(style_levels, axis=None)
-
-    event = st.dataframe(
-        styled,
+    key = _table_key("tx_table")
+    st.dataframe(
+        _styled(display),
         hide_index=True,
         height=420,
-        on_select="rerun",
+        on_select=functools.partial(_pick_row, key, [int(i) for i in view["transaction_id"]]),
         selection_mode="single-row",
-        key="tx_table",
+        key=key,
     )
-    rows = event.selection.rows
-    return rows[0] if rows and rows[0] < len(view) else None
 
 
 # ----------------------------------------------------------------------
-# painel de investigação
+# janela de investigação
 # ----------------------------------------------------------------------
 
 
@@ -506,42 +586,25 @@ def _device_text(row) -> str:
     return f"{row['device_type']} — {novelty}; {trust}"
 
 
-def _score_card(a, cfg) -> str:
-    """Risk Score grande na cor do nível, nível, ação e os dois scores com seus pesos."""
-    color = LEVEL_COLORS[a.level]
-    return (
-        '<div class="metric-card sx-inv">'
-        '<div class="sx-inv-top"><div><div class="label">Risk Score final</div>'
-        f'<div class="value sx-big" style="color: {color};">{a.risk_score}</div></div>'
-        f'<div class="sx-inv-action">{level_badge(a.level)}'
-        f'<div class="a">{ACTION_LABEL[a.action]}</div>'
-        f'<div class="d">{esc(ACTION_DESCRIPTION[a.action])}</div></div></div>'
-        '<div class="sx-inv-split">'
-        f'<div><div class="label">Score do ML</div><div class="v">{a.ml_score:.0f}</div><div class="sub">peso {fmt_pct(cfg.ml_weight, 0)}</div></div>'
-        f'<div><div class="label">Score das regras</div><div class="v">{a.behavior_score:.0f}</div><div class="sub">peso {fmt_pct(cfg.behavior_weight, 0)}</div></div>'
-        "</div></div>"
-    )
-
-
 def _decide(transaction_id: int, decision: str, recommended_action: str, risk_score: int) -> None:
-    """Grava a decisão e mantém o painel NESTA transação: com filtro de status
-    ativo, a linha decidida sai da tabela e a seleção apontaria para outra.
-    """
     note = st.session_state.get(f"tx_note_{transaction_id}", "")
     record_decision(resolve_db_path(), transaction_id, decision, recommended_action, risk_score, note)
-    st.session_state["tx_lookup"] = str(transaction_id)
     st.session_state[DECISION_MSG_KEY] = f"Transação #{transaction_id} {decision} pelo analista."
 
 
 def _undo(transaction_id: int) -> None:
     undo_decision(resolve_db_path(), transaction_id)
-    st.session_state["tx_lookup"] = str(transaction_id)
     st.session_state[DECISION_MSG_KEY] = f"Decisão da transação #{transaction_id} desfeita: vale de novo a recomendação do motor."
 
 
-def _render_decision(transaction_id: int, row, a, decision, next_id: int | None) -> None:
+def _render_decision(transaction_id: int, row, a, decision, next_id: int | None, pending: int) -> None:
     """Recomendação do motor, status atual e os botões da decisão final.
     `decision` é a linha gravada em `analyst_decisions` (ou None).
+
+    Os botões estão dentro da janela, que o Streamlit reexecuta sozinha; por
+    isso cada ação termina em `st.rerun()` (a página inteira): os contadores
+    da fila, atrás da janela, ficam atualizados e a janela continua aberta
+    porque o ID segue em `st.session_state`.
     """
     with st.container(key="sx-panel-decision"):
         st.markdown('<div class="sx-panel-title">Decisão do analista</div>', unsafe_allow_html=True)
@@ -559,44 +622,35 @@ def _render_decision(transaction_id: int, row, a, decision, next_id: int | None)
             placeholder="ex.: cliente confirmou a compra por telefone",
         )
         approve_col, block_col, undo_col = st.columns(3, gap="small")
-        approve_col.button(
-            "Aprovar transação",
-            key="tx_approve",
-            on_click=_decide,
-            args=(transaction_id, DECISION_APPROVED, a.action, a.risk_score),
-            disabled=row["decision"] == DECISION_APPROVED,
-            width="stretch",
-        )
-        block_col.button(
-            "Bloquear transação",
-            key="tx_block",
-            type="primary",
-            on_click=_decide,
-            args=(transaction_id, DECISION_BLOCKED, a.action, a.risk_score),
-            disabled=row["decision"] == DECISION_BLOCKED,
-            width="stretch",
-        )
-        undo_col.button(
-            "Desfazer decisão",
-            key="tx_undo",
-            on_click=_undo,
-            args=(transaction_id,),
-            disabled=row["decision"] is None,
-            width="stretch",
-        )
-        if next_id is not None:
-            st.button("Próxima da fila →", key="tx_panel_next", on_click=_investigate_callback, args=(next_id,))
+        if approve_col.button(
+            "Aprovar transação", key="tx_approve", disabled=row["decision"] == DECISION_APPROVED, width="stretch"
+        ):
+            _decide(transaction_id, DECISION_APPROVED, a.action, a.risk_score)
+            st.rerun()
+        if block_col.button(
+            "Bloquear transação", key="tx_block", type="primary", disabled=row["decision"] == DECISION_BLOCKED, width="stretch"
+        ):
+            _decide(transaction_id, DECISION_BLOCKED, a.action, a.risk_score)
+            st.rerun()
+        if undo_col.button("Desfazer decisão", key="tx_undo", disabled=row["decision"] is None, width="stretch"):
+            _undo(transaction_id)
+            st.rerun()
+        if pending == 0:
+            st.success(QUEUE_EMPTY, icon=":material/task_alt:")
+        elif next_id is None:
+            st.caption("Esta é a única transação que ainda espera decisão.")
+        elif st.button("Próxima da fila →", key="tx_panel_next"):
+            _open_investigation(next_id)
+            st.rerun()
 
 
 def _render_investigation(result: AnalysisResult, frame: pd.DataFrame, decisions: pd.DataFrame, transaction_id: int) -> None:
     inv = investigate(result, transaction_id)
     row, a = inv.row, inv.assessment
-    color = LEVEL_COLORS[a.level]
     cfg = result.engine.config
     status_row = frame[frame["transaction_id"] == transaction_id].iloc[0]
     decision = decisions.loc[transaction_id] if transaction_id in decisions.index else None
 
-    st.subheader(f"Investigação da transação #{transaction_id}")
     st.markdown(f"Transação #{transaction_id} · {esc(row['customer'])}")
     st.caption(
         f"Score interno {a.raw_score} = {fmt_pct(cfg.ml_weight, 0)} × ML ({a.ml_score:.0f}) + "
@@ -607,48 +661,52 @@ def _render_investigation(result: AnalysisResult, frame: pd.DataFrame, decisions
 
     left, right = st.columns(2, gap="medium")
     with left:
-        st.markdown(_score_card(a, cfg), unsafe_allow_html=True)
-        _render_decision(transaction_id, status_row, a, decision, next_in_queue(frame, exclude=transaction_id))
-        st.markdown(panel("Motivos do score", reasons_list(a.reasons, color)), unsafe_allow_html=True)
+        st.markdown(score_card(a, cfg), unsafe_allow_html=True)
+        pending = int(frame["status"].isin(QUEUE_STATUSES).sum())
+        _render_decision(transaction_id, status_row, a, decision, next_in_queue(frame, exclude=transaction_id), pending)
+        st.markdown(reasons_panel(a), unsafe_allow_html=True)
         truth = "fraude" if row["is_fraud"] else "legítima"
         scenario = f" — {SCENARIO_LABEL.get(row['fraud_scenario'], row['fraud_scenario'])}" if row["is_fraud"] else ""
         st.caption(f"Rótulo da simulação (não existe em produção real): {truth}{scenario}.")
     with right:
-        with st.container(key="sx-panel-map"):
-            st.markdown('<div class="sx-panel-title">Residência e local da compra</div>', unsafe_allow_html=True)
-            st.plotly_chart(location_map(row), key="tx_map", theme=None, config=CHART_CONFIG)
+        render_map(row, "tx_map")
         # Hábito estimado só com as compras ANTERIORES a esta — o mesmo com
         # que o motor a comparou. Vazio nas primeiras compras do cliente.
         known = pd.notna(row["habit_avg_amount"])
         habit_amount = fmt_brl(row["habit_avg_amount"]) if known else "sem histórico suficiente"
         window = f"{fmt_hour(row['habit_hour_start'])}–{fmt_hour(row['habit_hour_end'])}" if known else "sem histórico suficiente"
         st.markdown(
-            panel(
+            facts_panel(
                 "Ficha da transação",
-                facts_grid(
-                    [
-                        ("Cliente", f"{esc(row['customer'])} (#{row['customer_id']}) — perfil {esc(row['profile'])}"),
-                        (
-                            "Valor",
-                            f"{fmt_brl(row['amount'])}"
-                            f'<div class="k">média habitual do cliente: {habit_amount}</div>',
-                        ),
-                        ("Cidade da compra", f"{esc(row['city'])} — {esc(row['merchant'])}"),
-                        (
-                            "Data e horário",
-                            f"{row['timestamp']:%d/%m/%Y} às {row['timestamp']:%H:%M}"
-                            f'<div class="k">janela habitual: {window}</div>',
-                        ),
-                        ("Local habitual", f"{esc(row['home_city'])} (residência)"),
-                        ("Distância da residência", fmt_km(row["distance_from_home_km"])),
-                        ("Dispositivo", esc(_device_text(row))),
-                        ("Canal e pagamento", esc(_channel_text(row["channel"], row["payment_method"]))),
-                        ("Conjunto", esc(row["conjunto"])),
-                    ]
-                ),
+                [
+                    ("Cliente", f"{esc(row['customer'])} (#{row['customer_id']}) — perfil {esc(row['profile'])}"),
+                    ("Valor", f"{fmt_brl(row['amount'])}" f'<div class="k">média habitual do cliente: {habit_amount}</div>'),
+                    ("Cidade da compra", f"{esc(row['city'])} — {esc(row['merchant'])}"),
+                    (
+                        "Data e horário",
+                        f"{row['timestamp']:%d/%m/%Y} às {row['timestamp']:%H:%M}" f'<div class="k">janela habitual: {window}</div>',
+                    ),
+                    ("Local habitual", f"{esc(row['home_city'])} (residência)"),
+                    ("Distância da residência", fmt_km(row["distance_from_home_km"])),
+                    ("Dispositivo", esc(_device_text(row))),
+                    ("Canal e pagamento", esc(_channel_text(row["channel"], row["payment_method"]))),
+                    ("Conjunto", esc(row["conjunto"])),
+                ],
             ),
             unsafe_allow_html=True,
         )
+
+
+def _investigation_dialog(result: AnalysisResult, frame: pd.DataFrame, decisions: pd.DataFrame, transaction_id: int) -> None:
+    """Abre a janela da transação. O título muda com o ID, então o diálogo é
+    declarado a cada chamada.
+    """
+
+    @st.dialog(f"Investigação da transação #{transaction_id}", width="large", on_dismiss=_close_dialog)
+    def window() -> None:
+        _render_investigation(result, frame, decisions, transaction_id)
+
+    window()
 
 
 # ----------------------------------------------------------------------
@@ -760,6 +818,41 @@ def _parse_lookup(text: str) -> int | None:
     return int(text) if text.isdigit() else None
 
 
+def _submit_lookup(valid_ids: frozenset) -> None:
+    """Callback do formulário de busca: ID existente abre a janela; senão, avisa."""
+    text = st.session_state.get("tx_lookup", "").strip()
+    if not text:
+        return
+    transaction_id = _parse_lookup(text)
+    if transaction_id in valid_ids:
+        _open_investigation(transaction_id)
+    else:
+        st.session_state[LOOKUP_ERROR_KEY] = f"Não encontrei a transação \"{text}\" nesta análise."
+
+
+def _render_lookup(valid_ids: frozenset) -> None:
+    with st.form("tx_lookup_form", clear_on_submit=True, border=False):
+        field, button = st.columns([0.7, 0.3], vertical_alignment="bottom")
+        field.text_input("Ou investigue por ID da transação", key="tx_lookup", placeholder="ex.: 1976 (Enter abre)")
+        button.form_submit_button("Abrir investigação", on_click=_submit_lookup, args=(valid_ids,))
+    error = st.session_state.pop(LOOKUP_ERROR_KEY, None)
+    if error:
+        st.warning(error)
+
+
+def _scroll_to_table() -> None:
+    """Leva a página até a tabela. O contador muda o conteúdo a cada pedido, para
+    o script rodar de novo mesmo que a pessoa clique duas vezes.
+    """
+    count = st.session_state.get("tx_scroll_count", 0) + 1
+    st.session_state["tx_scroll_count"] = count
+    st.html(
+        f"<script>/* {count} */ setTimeout(() => document.getElementById('sx-tx-anchor')"
+        "?.scrollIntoView({behavior: 'smooth', block: 'start'}), 150);</script>",
+        unsafe_allow_javascript=True,
+    )
+
+
 def render():
     st.title("Central de Transações")
     st.markdown(
@@ -805,31 +898,28 @@ def render():
     frame = with_status(result.frame, decisions)
     _render_queue(frame)
 
+    st.markdown('<div id="sx-tx-anchor"></div>', unsafe_allow_html=True)
     st.subheader("Transações")
     view = _render_filters(frame).reset_index(drop=True)
     st.caption(
         f"Mostrando {fmt_int(len(view))} de {fmt_int(len(frame))} transações, ordenadas por Risk Score "
-        "decrescente. **Selecione uma linha** para investigar."
+        "decrescente. **Clique numa linha** para abrir a investigação numa janela, ou busque pelo ID abaixo."
     )
-    selected_pos = _render_table(view)
-
-    lookup = st.text_input("Ou investigue por ID da transação", key="tx_lookup", placeholder="ex.: 1976")
-    transaction_id = None
-    if lookup.strip():
-        transaction_id = _parse_lookup(lookup)
-        if transaction_id is None or transaction_id not in set(result.frame["transaction_id"]):
-            st.warning(f"Não encontrei a transação \"{lookup.strip()}\" nesta análise.")
-            transaction_id = None
-        else:
-            st.caption("Busca por ID ativa — limpe o campo para voltar a usar a linha selecionada na tabela.")
-    elif selected_pos is not None:
-        transaction_id = int(view.iloc[selected_pos]["transaction_id"])
-
-    if transaction_id is not None:
-        _render_investigation(result, frame, decisions, transaction_id)
-    else:
-        st.info("Selecione uma transação na tabela para abrir o painel de investigação.", icon=":material/search:")
+    _render_table(view)
+    valid_ids = frozenset(int(i) for i in result.frame["transaction_id"])
+    _render_lookup(valid_ids)
+    if st.session_state.pop(QUEUE_TOAST_KEY, False):
+        st.toast(f"Tabela filtrada: {fmt_int(len(view))} transações da fila, de todos os clientes.", icon=":material/filter_alt:")
+        _scroll_to_table()
 
     _render_efficiency(result)
     _render_model(result)
+
+    # uma janela só, por último: o resto da página já está desenhado atrás dela
+    transaction_id = st.session_state.get(DIALOG_KEY)
+    if transaction_id is not None:
+        if transaction_id in valid_ids:
+            _investigation_dialog(result, frame, decisions, transaction_id)
+        else:
+            st.session_state.pop(DIALOG_KEY, None)
 
