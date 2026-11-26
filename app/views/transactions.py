@@ -411,9 +411,10 @@ def _render_queue_preview(frame: pd.DataFrame) -> None:
     """As transações mais arriscadas que esperam o analista, clicáveis."""
     queue = review_queue(frame).head(QUEUE_PREVIEW)
     ids = [int(i) for i in queue["transaction_id"]]
-    st.markdown(
-        f'<div class="sx-section-title">As {len(queue)} mais arriscadas que esperam decisão</div>', unsafe_allow_html=True
+    heading = (
+        "A única transação que espera decisão" if len(queue) == 1 else f"As {len(queue)} mais arriscadas que esperam decisão"
     )
+    st.markdown(f'<div class="sx-section-title">{heading}</div>', unsafe_allow_html=True)
     st.caption("Clique numa linha para abrir a investigação.")
     display = pd.DataFrame(
         {
