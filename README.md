@@ -593,7 +593,7 @@ pull request para a `main`, com Python 3.12 e as versões fixadas em
 `requirements.txt` (`.github/workflows/tests.yml`). Um PR com teste
 falhando aparece marcado em vermelho antes do merge.
 
-1.213 testes (a maioria parametrizações da escala de exibição), nenhum depende de dados baixados/gerados manualmente:
+1.301 testes (a maioria parametrizações da escala de exibição), nenhum depende de dados baixados/gerados manualmente:
 
 - **Camada de avaliação (Kaggle)**: separação entre escore e decisão,
   AUC-PR, thresholds inválidos, validação cruzada (5 folds, threshold
