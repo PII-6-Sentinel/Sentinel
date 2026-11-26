@@ -3,7 +3,9 @@
 /* ---------- base ---------- */
 html, body, .stApp, [data-testid="stApp"] { font-family: var(--font); }
 /* Inter em tudo, menos nos ícones (a fonte deles traz os glifos por ligadura) */
-.stApp *:not([translate="no"]):not([data-testid="stIconMaterial"]):not([class*="material"]) { font-family: var(--font) !important; }
+.stApp *:not([translate="no"]):not([data-testid="stIconMaterial"]):not([class*="material"]),
+/* a janela (st.dialog) é desenhada fora da .stApp: mesma fonte */
+[data-testid="stDialog"] *:not([translate="no"]):not([data-testid="stIconMaterial"]):not([class*="material"]) { font-family: var(--font) !important; }
 .stApp, [data-testid="stApp"], [data-testid="stAppViewContainer"], [data-testid="stMain"] {
   background: var(--bg);
   color: var(--text);
@@ -416,3 +418,8 @@ hr { border-color: var(--divider) !important; }
 .sx-verdict-desc { font-size: 15px; color: var(--text); margin-top: 4px; }
 .sx-verdict-why { font-size: 14px; line-height: 21px; color: var(--text-secondary); margin-top: 10px; }
 @media (max-width: 700px) { .sx-verdict { flex-direction: column; align-items: flex-start; gap: 12px; } }
+
+/* janela de investigação: os rótulos dos botões quebram em vez de cortar */
+[data-testid="stDialog"] [data-testid^="stBaseButton"] [data-testid="stMarkdownContainer"] p { white-space: normal !important; }
+/* e os cartões em HTML não se encostam (anula o margin-bottom negativo do markdown) */
+[data-testid="stDialog"] [data-testid="stMarkdownContainer"]:has(> .sx-card, > .metric-card) { margin-bottom: 0 !important; }
