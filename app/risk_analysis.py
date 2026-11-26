@@ -89,7 +89,7 @@ STEP_LABELS = [STEP_LOAD, STEP_FEATURES, STEP_ML, STEP_RULES, STEP_COMBINE, STEP
 # Chamado com (rótulo, None) ao começar a etapa e (rótulo, segundos) ao terminar.
 ProgressCallback = Callable[[str, "float | None"], None]
 
-# Colunas da tabela de risco que o painel de investigação também exibe.
+# Colunas da tabela de risco que a janela de investigação também exibe.
 _FEATURE_COLUMNS_FOR_PANEL = [
     "transaction_id",
     # hábito estimado com que a transação foi comparada (vazio sem histórico)
