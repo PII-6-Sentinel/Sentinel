@@ -329,6 +329,7 @@ def test_next_in_queue_walks_until_the_queue_is_empty(central, db_copy):
     # é a única pendente: não há "próxima"
     assert "tx_panel_next" not in [b.key for b in central.button]
     assert any("única transação que ainda espera decisão" in c.value for c in central.caption)
+    assert any("A única transação que espera decisão" in m.value for m in central.markdown)  # sem "As 1 ..."
 
     central.button(key="tx_block").click().run()
     assert _panel_id(central) == second  # a janela fica, com a mensagem de fila vazia
