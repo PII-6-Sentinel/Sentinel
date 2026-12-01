@@ -296,6 +296,12 @@ Nela, a média e a janela de horário do cliente são as **estimadas das compras
 anteriores** àquela transação, as mesmas com que o motor a comparou (vazias
 nas primeiras compras do cliente).
 
+No fim da janela, **Como o ML calculou este score** abre a conta daquela
+transação: característica, valor, z, coeficiente e contribuição, o intercepto,
+a soma e a probabilidade até o score do ML, com o aviso de que ele não é
+probabilidade calibrada. Média, desvio e coeficientes são os do modelo treinado
+na análise; a aritmética é a do `explain` de `src/risk/ml_from_scratch.py`.
+
 **Decisão do analista — o motor recomenda, o analista decide.** A janela de
 investigação tem os botões **Aprovar transação**, **Bloquear transação** e
 **Desfazer decisão**, com uma observação opcional; os contadores atrás dela se
@@ -592,9 +598,11 @@ gradiente, PR-AUC), com testes que comparam os dois resultados:
 - [`notebooks/02_ml_do_zero.ipynb`](notebooks/02_ml_do_zero.ipynb): cada passo
   executado sobre o domínio sintético, incluindo a conta de uma transação;
 - [`src/risk/ml_from_scratch.py`](src/risk/ml_from_scratch.py): a
-  implementação em NumPy (o motor não a usa);
+  implementação em NumPy (o motor não a usa para decidir);
   [`tests/test_ml_from_scratch.py`](tests/test_ml_from_scratch.py) prova a
-  equivalência.
+  equivalência;
+- na própria tela: a janela de investigação da Central tem **Como o ML calculou
+  este score**, com a conta da transação aberta.
 
 ## 8. Metodologia de avaliação
 
@@ -641,7 +649,7 @@ pull request para a `main`, com Python 3.12 e as versões fixadas em
 `requirements.txt` (`.github/workflows/tests.yml`). Um PR com teste
 falhando aparece marcado em vermelho antes do merge.
 
-1.346 testes (a maioria parametrizações da escala de exibição), nenhum depende de dados baixados/gerados manualmente:
+1.353 testes (a maioria parametrizações da escala de exibição), nenhum depende de dados baixados/gerados manualmente:
 
 - **Camada de avaliação (Kaggle)**: separação entre escore e decisão,
   AUC-PR, thresholds inválidos, validação cruzada (5 folds, threshold
@@ -675,8 +683,9 @@ falhando aparece marcado em vermelho antes do merge.
   **não executa a análise** ao abrir, os resultados só existem depois do
   clique, filtros/seleção não a reexecutam, cada ponto de entrada abre a
   janela, fechar não a reabre e as decisões e a fila se atualizam
-  (`tests/test_app_decisions.py`). Usam um SQLite temporário em arquivo,
-  nunca o banco real.
+  (`tests/test_app_decisions.py`); a conta do ML mostrada na janela fecha
+  exatamente no score do motor. Usam um SQLite temporário em arquivo, nunca o
+  banco real.
 - **Monitor ao Vivo** (`tests/test_app_live_monitor.py`): o fluxo e o
   resumo; a janela da transação pausa e retoma o fluxo sem perder nem
   duplicar eventos, não grava nada no banco e mostra veredito, rótulo e
@@ -721,6 +730,7 @@ falhando aparece marcado em vermelho antes do merge.
 - [x] Dependências fixadas e testes automáticos no GitHub Actions (`.github/workflows/tests.yml`).
 - [x] Hábitos estimados do histórico, ruído legítimo no gerador e pesos do ML na Central (`docs/RISK_ENGINE.md`, seção 6.2).
 - [x] Investigação numa janela na Central (abre na hora, com a fila clicável) e Monitor ao Vivo investigável (`app/investigation.py`).
+- [x] ML explicado do zero (`src/risk/ml_from_scratch.py`, `docs/ML_EXPLICADO.md`) e a conta de cada transação na janela de investigação.
 - [x] Rodar `scripts/run_kaggle_benchmark.py` com o dataset real e registrar os números (`docs/VALIDACAO.md`, seção 2).
 - [ ] Validar com dados reais rotulados de uma instituição, separados por período, com limiares por custo (`docs/VALIDACAO.md`, seção 3).
 - [ ] Ajustar hiperparâmetros e comparar com balanceamento via SMOTE (não só `class_weight`).
