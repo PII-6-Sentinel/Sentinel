@@ -522,7 +522,7 @@ O núcleo do produto: recebe uma transação do domínio sintético e devolve um
 recomendada** (aprovar/revisar/bloquear) e os **motivos** em português,
 ordenados pela contribuição de cada um. Combina dois scores, com o peso
 escolhido na validação por uma regra declarada (maior PR-AUC com no mínimo
-30% de peso nas regras, por explicabilidade) — hoje 30% regras / 70% ML:
+30% de peso nas regras, por explicabilidade) — hoje 70% regras / 30% ML:
 
 - **regras explicáveis** (viagem impossível, localização, valor, cidade
   nova, dispositivo novo, dispositivo não confiável, horário), com pesos
@@ -545,11 +545,14 @@ O relatório compara só regras, só ML e o combinado (PR-AUC, ROC-AUC,
 precisão, recall, F1), mostra o recall por cenário de fraude, a
 distribuição por nível/ação e 3 exemplos explicados. O treino/teste é
 dividido **por cliente**; peso e limiares são escolhidos num conjunto de
-validação separado, e o teste é usado uma única vez. Resultado principal, dito sem rodeios: o combinado
-supera muito as regras sozinhas, mas **não supera o ML sozinho** no
-ranking — a diferença vem de um artefato do gerador (horário) e das
-primeiras visitas legítimas a uma cidade, indistinguíveis de fraude
-geográfica com as features atuais (ver as seções 5 e 6 do doc).
+validação separado, e o teste é usado uma única vez.
+
+Resultado principal, dito sem rodeios (teste, seed 42): o motor, com 70%
+regras / 30% ML, ganha das regras sozinhas (PR-AUC 0,629 → 0,694), mas **o ML
+sozinho ordena melhor** (0,754). O piso de 30% de peso nas regras é uma
+escolha de explicabilidade, não o que esse número recomendaria. A comparação
+muda com a seed (seção 6.2 e limitação 6 do
+[`docs/RISK_ENGINE.md`](docs/RISK_ENGINE.md)).
 
 Os números validam a lógica do sistema sobre dados **simulados**: os
 rótulos foram gerados a partir das mesmas features que o motor usa, então
@@ -676,7 +679,7 @@ falhando aparece marcado em vermelho antes do merge.
 - [x] Página de Análise de Threshold interativa (removida do app na Etapa 13; `threshold_sweep` continua em `src/evaluation.py`).
 - [x] Domínio sintético gerado e persistido em SQLite (`src/synthetic/`, `docs/DOMINIO_SINTETICO.md`).
 - [x] Testes unitários da camada de avaliação e do domínio sintético (`tests/`).
-- [ ] Rodar `01_exploracao.ipynb` com o dataset real e preencher a seção de conclusões.
+- [x] Rodar `01_exploracao.ipynb` com o dataset real e preencher a seção de conclusões.
 - [x] Features comportamentais sobre o domínio sintético (`src/synthetic/features.py`).
 - [x] Risk Engine: regras + ML, score 0-100, nível, ação e motivos (`src/risk/`, `docs/RISK_ENGINE.md`).
 - [x] Feature de novidade de cidade (`new_city`) — ver `docs/RISK_ENGINE.md`, seção 6.
