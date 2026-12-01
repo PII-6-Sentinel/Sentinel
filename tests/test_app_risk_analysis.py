@@ -291,3 +291,44 @@ def test_efficiency_scenario_table_matches_the_official_recall(result, official)
     ref = official.scenario_recall["Combinado (motor)"]
     assert mine["detected"].to_dict() == ref["detected"].to_dict()
     assert mine["total"].to_dict() == ref["total"].to_dict()
+
+
+# ----------------------------------------------------------------------
+# a conta do score de ML de uma transação
+# ----------------------------------------------------------------------
+
+
+def _sample_ids(result, n: int = 25) -> list[int]:
+    """Transações espalhadas por toda a faixa de risco (a tabela vem ordenada)."""
+    ids = result.frame["transaction_id"]
+    return [int(i) for i in ids.iloc[:: max(len(ids) // n, 1)]]
+
+
+def test_ml_explanation_closes_on_the_score_of_the_engine(result):
+    for tx_id in _sample_ids(result):
+        e = ra.explain_ml(result, tx_id)
+        features = result.features.loc[tx_id].to_dict()
+        engine_score = float(result.engine.ml_model.score(pd.DataFrame([features]))[0])
+        assert e.score == pytest.approx(engine_score, abs=1e-9)
+        assert round(e.score, 1) == result.engine.assess(features).ml_score
+
+
+def test_ml_explanation_steps_add_up(result):
+    for tx_id in _sample_ids(result, 5):
+        e = ra.explain_ml(result, tx_id)
+        assert e.total == pytest.approx(e.intercept + e.table["contribuicao"].sum())
+        assert e.probability == pytest.approx(1 / (1 + np.exp(-e.total)))
+        assert e.score == pytest.approx(100 * e.probability)
+        assert np.allclose(e.table["contribuicao"], e.table["coeficiente"] * e.table["z"])
+        assert e.table["contribuicao"].abs().is_monotonic_decreasing
+
+
+def test_ml_explanation_uses_the_weights_the_engine_learned(result):
+    e = ra.explain_ml(result, _sample_ids(result, 1)[0])
+    assert dict(zip(e.table["caracteristica"], e.table["coeficiente"])) == pytest.approx(dict(ra.model_weights(result)))
+    assert len(e.table) == len(ra.ML_FEATURE_LABEL)
+
+
+def test_ml_explanation_of_an_unknown_transaction_fails(result):
+    with pytest.raises(KeyError):
+        ra.explain_ml(result, 10**9)
