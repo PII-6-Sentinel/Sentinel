@@ -47,7 +47,8 @@ Sentinel/
 │   ├── processed/     # dados intermediários gerados pelos notebooks — não versionado
 │   └── synthetic/     # sentinel.db (gerado) — não versionado, reproduzível via seed
 ├── notebooks/
-│   └── 01_exploracao.ipynb
+│   ├── 01_exploracao.ipynb    # exploração do dataset do Kaggle
+│   └── 02_ml_do_zero.ipynb    # como o ML funciona, conta por conta (domínio sintético)
 ├── src/               # código reutilizável (importado por notebooks E pelo app)
 │   ├── data_loader.py
 │   ├── preprocessing.py
@@ -64,6 +65,7 @@ Sentinel/
 │       ├── dataset.py            # tabela de risco: features + km + confiança do dispositivo
 │       ├── behavior_score.py     # score por regras explicáveis (pesos em BehaviorConfig)
 │       ├── ml_score.py           # Regressão Logística treinada nos dados sintéticos
+│       ├── ml_from_scratch.py    # a mesma conta feita do zero (NumPy), para explicar e conferir
 │       ├── engine.py             # RiskEngine: combina ML + regras -> score, nível, ação, motivos
 │       ├── new_transaction.py    # pontua uma transação nova a partir do histórico do cliente
 │       ├── evaluation.py         # split por cliente, métricas, calibração de limiares
@@ -76,7 +78,8 @@ Sentinel/
 ├── docs/
 │   ├── SWOT_GUT.md
 │   ├── DOMINIO_SINTETICO.md
-│   └── RISK_ENGINE.md
+│   ├── RISK_ENGINE.md
+│   └── ML_EXPLICADO.md        # roteiro: as fórmulas e os números do ML
 ├── requirements.txt
 └── README.md
 ```
@@ -191,6 +194,10 @@ jupyter notebook notebooks/01_exploracao.ipynb
 Esse notebook carrega os dados, confirma o desbalanceamento de classes e
 explora as distribuições de `Amount` e `Time` — é o ponto de partida antes
 de qualquer modelagem.
+
+O segundo notebook, `notebooks/02_ml_do_zero.ipynb`, não precisa do dataset do
+Kaggle: ele gera o domínio sintético em memória (ver "Como o ML funciona", na
+seção 7). Os dois estão versionados já com as saídas.
 
 ## 5. Rodando a aplicação (Streamlit)
 
@@ -548,6 +555,22 @@ Os números validam a lógica do sistema sobre dados **simulados**: os
 rótulos foram gerados a partir das mesmas features que o motor usa, então
 não provam desempenho em fraude real.
 
+### Como o ML funciona (explicado do zero)
+
+O motor treina a Regressão Logística com o scikit-learn. Para explicar o que
+essa chamada faz por dentro, o repositório traz a mesma conta feita passo a
+passo (padronização, sigmoide, perda com pesos de classe e L2, descida do
+gradiente, PR-AUC), com testes que comparam os dois resultados:
+
+- [`docs/ML_EXPLICADO.md`](docs/ML_EXPLICADO.md): o roteiro curto, com as
+  fórmulas, os números reais e onde está cada coisa no código;
+- [`notebooks/02_ml_do_zero.ipynb`](notebooks/02_ml_do_zero.ipynb): cada passo
+  executado sobre o domínio sintético, incluindo a conta de uma transação;
+- [`src/risk/ml_from_scratch.py`](src/risk/ml_from_scratch.py): a
+  implementação em NumPy (o motor não a usa);
+  [`tests/test_ml_from_scratch.py`](tests/test_ml_from_scratch.py) prova a
+  equivalência.
+
 ## 8. Metodologia de avaliação
 
 Como a maior fraqueza identificada na análise SWOT/GUT é a pouca experiência
@@ -593,7 +616,7 @@ pull request para a `main`, com Python 3.12 e as versões fixadas em
 `requirements.txt` (`.github/workflows/tests.yml`). Um PR com teste
 falhando aparece marcado em vermelho antes do merge.
 
-1.213 testes (a maioria parametrizações da escala de exibição), nenhum depende de dados baixados/gerados manualmente:
+1.322 testes (a maioria parametrizações da escala de exibição), nenhum depende de dados baixados/gerados manualmente:
 
 - **Camada de avaliação (Kaggle)**: separação entre escore e decisão,
   AUC-PR, thresholds inválidos, validação cruzada (5 folds, threshold
@@ -614,6 +637,10 @@ falhando aparece marcado em vermelho antes do merge.
   determinismo, split sem cliente em dois conjuntos, calibração de
   limiares e transação nova coerente com `build_risk_table`. Usam um
   SQLite em memória populado pelo gerador.
+- **ML do zero** (`tests/test_ml_from_scratch.py`): sigmoide, padronização,
+  pesos de classe, gradiente contra diferenças finitas, PR-AUC contra o
+  scikit-learn (com empates), equivalência de coeficientes e probabilidades
+  com o modelo do motor e a soma das contribuições de uma transação.
 - **Central de Transações** (`tests/test_app_risk_analysis.py`,
   `tests/test_app_transactions.py`): a camada de análise produz os mesmos
   pesos, faixas e decisões que `evaluate_risk_engine` e
