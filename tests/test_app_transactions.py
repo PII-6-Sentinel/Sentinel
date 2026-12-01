@@ -553,3 +553,59 @@ def test_daily_levels_counts_every_transaction_once():
     assert list(daily.columns) == ra.LEVELS
     assert daily.loc["2026-06-01"].tolist() == [1, 0, 1]
     assert daily.loc["2026-06-02"].tolist() == [1, 0, 0]
+
+
+# ----------------------------------------------------------------------
+# "Como o ML calculou este score", dentro da janela
+# ----------------------------------------------------------------------
+
+ML_EXPANDER = "Como o ML calculou este score"
+
+
+def _ml_expanders(at: AppTest) -> list:
+    return [e for e in at.expander if e.label == ML_EXPANDER]
+
+
+def _ml_table(at: AppTest):
+    """A tabela da conta (sem seleção de linha, o AppTest não guarda chave)."""
+    return _ml_expanders(at)[0].dataframe[0].value
+
+
+def test_the_ml_calculation_only_exists_inside_the_window(analyzed):
+    assert not _ml_expanders(analyzed)
+    tx_id = int(_table(analyzed)["ID"].iloc[0])
+    _lookup(analyzed, str(tx_id))
+    assert len(_ml_expanders(analyzed)) == 1
+    close_dialog(analyzed)
+    assert not _ml_expanders(analyzed)
+
+
+def test_the_ml_calculation_shows_the_table_the_sum_and_the_score(analyzed, analysis_calls):
+    tx_id = int(_table(analyzed)["ID"].iloc[3])
+    _lookup(analyzed, str(tx_id))
+    assert not analyzed.exception
+    e = ra.explain_ml(analyzed.session_state["risk_analysis"], tx_id)
+
+    table = _ml_table(analyzed)
+    assert list(table.columns) == ["Característica", "Valor", "z", "Coeficiente", "Contribuição"]
+    assert table["Característica"].tolist() == e.table["caracteristica"].tolist()
+    assert table["Contribuição"].tolist() == pytest.approx(e.table["contribuicao"].tolist())
+
+    expander = _ml_expanders(analyzed)[0]
+    inside = " ".join([m.value for m in expander.markdown] + [c.value for c in expander.caption])
+    for value, places in ((e.intercept, 3), (e.total, 3), (e.probability, 4), (e.score, 1)):
+        assert f">{value:.{places}f}<".replace(".", ",") in inside
+    assert any("não é probabilidade calibrada" in w.value for w in expander.warning)
+    assert analysis_calls["n"] == 1  # abrir a conta não reexecuta a análise
+
+
+def test_the_ml_calculation_follows_the_open_transaction(analyzed):
+    first, second = (int(i) for i in _table(analyzed)["ID"].iloc[[0, -1]])
+    _lookup(analyzed, str(first))
+    shown_first = _ml_table(analyzed)["Contribuição"].tolist()
+    close_dialog(analyzed)
+    _lookup(analyzed, str(second))
+    result = analyzed.session_state["risk_analysis"]
+    shown_second = _ml_table(analyzed)["Contribuição"].tolist()
+    assert shown_second == pytest.approx(ra.explain_ml(result, second).table["contribuicao"].tolist())
+    assert shown_second != shown_first

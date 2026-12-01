@@ -63,6 +63,7 @@ from risk_analysis import (
     daily_levels,
     database_problem,
     efficiency,
+    explain_ml,
     investigate,
     model_weights,
     resolve_db_path,
@@ -82,6 +83,7 @@ from ui import (
     confusion_matrix_html,
     empty_state,
     esc,
+    facts_grid,
     fmt_brl,
     fmt_int,
     fmt_km,
@@ -645,6 +647,69 @@ def _render_decision(transaction_id: int, row, a, decision, next_id: int | None,
             st.rerun()
 
 
+ML_CAVEAT = (
+    "o score do ML não é probabilidade calibrada. O treino dá peso maior às fraudes (classes balanceadas), o que "
+    "infla o número: ele serve para ordenar por risco, não para dizer a chance de ser fraude"
+)
+
+
+def _decimal(value: float, places: int) -> str:
+    return f"{value:.{places}f}".replace(".", ",")
+
+
+def _render_ml_explanation(result: AnalysisResult, transaction_id: int) -> None:
+    """Expander com a conta do score de ML: valor → z → contribuição → s → p."""
+    with st.expander("Como o ML calculou este score"):
+        e = explain_ml(result, transaction_id)
+        simulation_notice(ML_CAVEAT)
+        st.caption(
+            "z = (valor − média do treino) ÷ desvio do treino; contribuição = coeficiente × z. Positiva empurra para "
+            "fraude, negativa para legítima. O valor é o que entra no modelo: sim/não vira 1/0, a velocidade vai em "
+            "log(1 + km/h), a distância numa escala de 0 a 1 e o valor acima da média é a razão menos 1."
+        )
+        display = e.table.rename(
+            columns={
+                "caracteristica": "Característica",
+                "valor": "Valor",
+                "z": "z",
+                "coeficiente": "Coeficiente",
+                "contribuicao": "Contribuição",
+            }
+        )
+        st.dataframe(
+            display.style.format(
+                {
+                    "Valor": lambda v: f"{round(v, 3):g}".replace(".", ","),
+                    "z": lambda v: _decimal(v, 2),
+                    "Coeficiente": lambda v: _decimal(v, 3),
+                    "Contribuição": lambda v: _decimal(v, 3),
+                }
+            ),
+            hide_index=True,
+            height="content",
+        )
+        st.markdown(
+            panel(
+                "Da soma ao score",
+                facts_grid(
+                    [
+                        ("Intercepto b", _decimal(e.intercept, 3)),
+                        ("Soma s = b + contribuições", _decimal(e.total, 3)),
+                        ("Probabilidade p = 1 ÷ (1 + e^(−s))", _decimal(e.probability, 4)),
+                        ("Score do ML = 100 × p", _decimal(e.score, 1)),
+                    ]
+                ),
+            ),
+            unsafe_allow_html=True,
+        )
+        cfg = result.engine.config
+        st.caption(
+            f"Os números da tabela estão arredondados. Este é só o score do ML: no Risk Score ele pesa "
+            f"{fmt_pct(cfg.ml_weight, 0)}, e as regras, {fmt_pct(cfg.behavior_weight, 0)}. Coeficientes e média são os "
+            f"do modelo treinado nesta análise; a conta é a de `src/risk/ml_from_scratch.py`."
+        )
+
+
 def _render_investigation(result: AnalysisResult, frame: pd.DataFrame, decisions: pd.DataFrame, transaction_id: int) -> None:
     inv = investigate(result, transaction_id)
     row, a = inv.row, inv.assessment
@@ -696,6 +761,8 @@ def _render_investigation(result: AnalysisResult, frame: pd.DataFrame, decisions
             ),
             unsafe_allow_html=True,
         )
+    # largura inteira da janela: a tabela tem cinco colunas
+    _render_ml_explanation(result, transaction_id)
 
 
 def _investigation_dialog(result: AnalysisResult, frame: pd.DataFrame, decisions: pd.DataFrame, transaction_id: int) -> None:
