@@ -53,6 +53,7 @@ avaliação ──► evaluation (split por cliente, métricas, calibração) �
 | `dataset.py` | `build_risk_table`: `build_feature_table` + `customer_id`, distância em km, `device_untrusted` (`not Device.is_trusted`) e a cidade do estabelecimento (só contexto para os motivos) |
 | `behavior_score.py` | 7 regras, pesos/limiares num único `BehaviorConfig` |
 | `ml_score.py` | `MLScorer`: padronização + Regressão Logística |
+| `ml_from_scratch.py` | a mesma Regressão Logística e o PR-AUC feitos do zero, para explicar e conferir; o motor não a usa |
 | `engine.py` | `RiskEngine`, `EngineConfig`, `DecisionBands` (com a escala de exibição), `RiskResult`; `combine_scores` é a única implementação da combinação |
 | `new_transaction.py` | features de uma transação nova a partir do histórico do cliente no banco |
 | `evaluation.py` | split por cliente, métricas, calibração de limiares |
@@ -84,6 +85,12 @@ nova também: é ali que vivem os pesos de todas as regras; `EngineConfig`
 guarda só os pesos da combinação ML/regras).
 
 ## 2. Score de ML
+
+> **Como a conta é feita:** [`src/risk/ml_from_scratch.py`](../src/risk/ml_from_scratch.py)
+> refaz o modelo passo a passo, só com NumPy, e os testes provam que o
+> resultado coincide com o do motor (que continua usando o scikit-learn). Ver
+> [`ML_EXPLICADO.md`](ML_EXPLICADO.md), que lista as 11 características atuais
+> (a lista abaixo não inclui as três de canal, da seção 6.1).
 
 - Regressão Logística com `class_weight='balanced'` (compensa ~3% de
   fraude), padronização das features, seed fixa (42).
@@ -574,8 +581,9 @@ foram ajustados para que os cenários "dêem certo".
 
    O peso escolhido vai de 30% a 70% de regras, e o limiar de revisão de
    18 a 35. O que se mantém: o motor fica entre 0,65 e 0,75 de PR-AUC e
-   supera as regras sozinhas em 4 das 5 seeds. Os números da seed 42 não
-   são "o" resultado do motor, são um sorteio.
+   supera as regras sozinhas nas 5 seeds; já o modelo de ML isolado ele só
+   supera em 3 delas (7, 123 e 99). Os números da seed 42 não são "o"
+   resultado do motor, são um sorteio.
 7. **`ml_score` não é probabilidade calibrada** (`class_weight`
    balanceado infla as probabilidades da classe minoritária).
 8. **`dispositivo_novo` continua fácil de separar.** O gerador sempre cria
