@@ -27,6 +27,8 @@ if str(APP_DIR) not in sys.path:
 
 import decisions as dc  # noqa: E402
 import risk_analysis as ra  # noqa: E402
+import ui  # noqa: E402
+from tests.apptest_helpers import close_dialog, dataframe, dialog_title, select_row  # noqa: E402
 
 from src.synthetic.models import Transaction  # noqa: E402
 
@@ -186,8 +188,20 @@ def _cards(at: AppTest) -> str:
 
 
 def _panel_id(at: AppTest) -> int | None:
-    titles = [s.value for s in at.subheader if s.value.startswith("Investigação da transação #")]
-    return int(titles[0].rsplit("#", 1)[1]) if titles else None
+    """ID da transação na janela aberta."""
+    title = dialog_title(at)
+    return int(title.rsplit("#", 1)[1]) if title else None
+
+
+def _table(at: AppTest) -> pd.DataFrame:
+    """A tabela principal, indexada pelo ID."""
+    return dataframe(at, "tx_table").value.set_index("ID")
+
+
+def _queue_count(at: AppTest) -> int:
+    """O número do cartão "Na fila" (atrás da janela)."""
+    card = next(m.value for m in at.markdown if "metric-card" in m.value and "Na fila" in m.value)
+    return int(card.split('class="value"', 1)[1].split(">", 1)[1].split("<", 1)[0].replace(".", ""))
 
 
 def test_queue_section_counts_what_waits_for_the_analyst(central, db_copy):
@@ -197,7 +211,7 @@ def test_queue_section_counts_what_waits_for_the_analyst(central, db_copy):
     cards = _cards(central)
     assert "Na fila" in cards and f">{pending:,}<".replace(",", ".") in cards
     assert "Aprovadas pelo analista" in cards and "Bloqueadas pelo analista" in cards
-    assert set(central.dataframe[0].value["Status"]) <= set(dc.STATUSES)
+    assert set(_table(central)["Status"]) <= set(dc.STATUSES)
 
 
 def test_open_next_brings_the_highest_risk_pending_transaction(central, db_copy):
@@ -221,9 +235,9 @@ def test_approving_records_the_decision_and_updates_the_status_without_rerunning
     assert decisions.loc[tx_id, "recommended_action"] == row["action"]
     assert decisions.loc[tx_id, "risk_score"] == row["risk_score"]
 
-    assert _panel_id(central) == tx_id  # o painel continua na transação decidida
-    table = central.dataframe[0].value.set_index("ID")
-    assert table.loc[tx_id, "Status"] == dc.STATUS_ANALYST_APPROVED
+    assert _panel_id(central) == tx_id  # a janela continua aberta na transação decidida
+    assert _table(central).loc[tx_id, "Status"] == dc.STATUS_ANALYST_APPROVED
+    assert dc.STATUS_ANALYST_APPROVED in " ".join(m.value for m in central.markdown if "Recomendação do Sentinel" in m.value)
     assert any(f"Transação #{tx_id} aprovada" in t.value for t in central.toast)
     assert central.button(key="tx_approve").disabled and not central.button(key="tx_undo").disabled
     assert analysis_calls["n"] == 1
@@ -232,15 +246,16 @@ def test_approving_records_the_decision_and_updates_the_status_without_rerunning
 def test_blocking_then_undoing_returns_to_the_engine_recommendation(central, db_copy):
     central.button(key="tx_queue_next").click().run()
     tx_id = _panel_id(central)
-    original = central.dataframe[0].value.set_index("ID").loc[tx_id, "Status"]
+    original = _table(central).loc[tx_id, "Status"]
 
     central.button(key="tx_block").click().run()
     assert dc.load_decisions(db_copy).loc[tx_id, "decision"] == dc.DECISION_BLOCKED
-    assert central.dataframe[0].value.set_index("ID").loc[tx_id, "Status"] == dc.STATUS_ANALYST_BLOCKED
+    assert _table(central).loc[tx_id, "Status"] == dc.STATUS_ANALYST_BLOCKED
 
     central.button(key="tx_undo").click().run()
     assert tx_id not in dc.load_decisions(db_copy).index
-    assert central.dataframe[0].value.set_index("ID").loc[tx_id, "Status"] == original
+    assert _table(central).loc[tx_id, "Status"] == original
+    assert _panel_id(central) == tx_id
     assert central.button(key="tx_undo").disabled
 
 
@@ -254,22 +269,101 @@ def test_deciding_moves_the_queue_forward(central, db_copy):
     assert second == dc.next_in_queue(_status_frame(central, db_copy))
 
 
-def test_show_queue_in_table_filters_the_pending_transactions_of_every_customer(central, db_copy):
-    central.multiselect(key="tx_f_split").set_value(["teste"]).run()
-    central.button(key="tx_queue_table").click().run()
-    table = central.dataframe[0].value
+def test_queue_counters_update_behind_the_open_window(central, db_copy):
+    before = _queue_count(central)
+    central.button(key="tx_queue_next").click().run()
+    central.button(key="tx_block").click().run()
+    assert _queue_count(central) == before - 1
+    assert _panel_id(central) is not None  # sem fechar a janela
+    central.button(key="tx_undo").click().run()
+    assert _queue_count(central) == before
+
+
+def test_closing_after_a_decision_does_not_reopen_the_window(central, db_copy):
+    central.button(key="tx_queue_next").click().run()
+    central.button(key="tx_approve").click().run()
+    close_dialog(central)
+    assert _panel_id(central) is None
+    central.run()
+    assert _panel_id(central) is None
+
+
+def test_queue_preview_lists_only_pending_ones_by_risk_score_descending(central, db_copy):
+    preview = dataframe(central, "tx_queue_rows").value
     frame = _status_frame(central, db_copy)
-    assert len(table) == int(frame["status"].isin(dc.QUEUE_STATUSES).sum()) > 0
+    pending = frame[frame["status"].isin(dc.QUEUE_STATUSES)]
+    assert len(preview) == min(10, len(pending))
+    assert set(preview["Status"]) <= set(dc.QUEUE_STATUSES)
+    assert preview["Risk Score"].is_monotonic_decreasing
+    assert preview["ID"].tolist() == dc.review_queue(frame)["transaction_id"].head(10).tolist()
+
+
+def test_queue_preview_drops_a_transaction_once_decided(central, db_copy):
+    first = int(dataframe(central, "tx_queue_rows").value["ID"].iloc[0])
+    select_row(central, "tx_queue_rows", 0)
+    assert _panel_id(central) == first
+    central.button(key="tx_block").click().run()
+    assert first not in set(dataframe(central, "tx_queue_rows").value["ID"])
+
+
+def test_clicking_a_queue_preview_row_opens_that_transaction(central, db_copy):
+    expected = int(dataframe(central, "tx_queue_rows").value["ID"].iloc[4])
+    select_row(central, "tx_queue_rows", 4)
+    assert _panel_id(central) == expected
+
+
+def test_next_in_queue_walks_until_the_queue_is_empty(central, db_copy):
+    frame = _status_frame(central, db_copy)
+    queue = dc.review_queue(frame)
+    # decide tudo menos as duas mais arriscadas direto no banco
+    for row in queue.iloc[2:].itertuples():
+        dc.record_decision(db_copy, int(row.transaction_id), dc.DECISION_BLOCKED, row.action, int(row.risk_score))
+    central.run()
+    first, second = (int(i) for i in queue["transaction_id"].iloc[:2])
+
+    central.button(key="tx_queue_next").click().run()
+    assert _panel_id(central) == first
+    central.button(key="tx_approve").click().run()
+    central.button(key="tx_panel_next").click().run()
+    assert _panel_id(central) == second
+    # é a única pendente: não há "próxima"
+    assert "tx_panel_next" not in [b.key for b in central.button]
+    assert any("única transação que ainda espera decisão" in c.value for c in central.caption)
+    assert any("A única transação que espera decisão" in m.value for m in central.markdown)  # sem "As 1 ..."
+
+    central.button(key="tx_block").click().run()
+    assert _panel_id(central) == second  # a janela fica, com a mensagem de fila vazia
+    assert any("Fila vazia" in s.value for s in central.success)
+    assert "tx_panel_next" not in [b.key for b in central.button]
+    assert central.button(key="tx_queue_next").disabled
+    assert _queue_count(central) == 0
+    assert not any(str(d.key).startswith("tx_queue_rows") for d in central.dataframe)
+
+
+def test_show_full_queue_filters_the_table_and_says_how_many(central, db_copy):
+    central.multiselect(key="tx_f_split").set_value(["teste"]).run()
+    central.multiselect(key="tx_f_level").set_value(["alto"]).run()  # outro filtro que esconderia parte
+    central.slider(key="tx_f_amount").set_value((100.0, 300.0)).run()
+    central.button(key="tx_queue_table").click().run()
+    table = dataframe(central, "tx_table").value
+    frame = _status_frame(central, db_copy)
+    pending = int(frame["status"].isin(dc.QUEUE_STATUSES).sum())
+    assert len(table) == pending > 0
     assert set(table["Status"]) <= set(dc.QUEUE_STATUSES)
     assert len(set(table["Conjunto"])) > 1  # a fila não se limita aos clientes de teste
+    assert any(f"{ui.fmt_int(pending)} transações da fila" in t.value for t in central.toast)
+    central.run()
+    assert not any("transações da fila" in t.value for t in central.toast)  # o aviso é só do clique
+    assert _panel_id(central) is None
 
 
 def test_decisions_survive_clearing_and_rerunning_the_analysis(central, db_copy):
     central.button(key="tx_queue_next").click().run()
     tx_id = _panel_id(central)
     central.button(key="tx_approve").click().run()
+    close_dialog(central)
 
     next(b for b in central.button if b.label == "Limpar resultado").click().run()
     next(b for b in central.button if b.label == "Executar análise de risco").click().run()
     central.multiselect(key="tx_f_split").set_value([]).run()
-    assert central.dataframe[0].value.set_index("ID").loc[tx_id, "Status"] == dc.STATUS_ANALYST_APPROVED
+    assert _table(central).loc[tx_id, "Status"] == dc.STATUS_ANALYST_APPROVED

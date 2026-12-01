@@ -34,6 +34,7 @@ Sentinel/
 │   ├── simulator.py            # camada fina do Simulador: contexto do cliente, cenários, raciocínio (sem Streamlit)
 │   ├── live_monitor.py         # camada fina do Monitor ao Vivo: fluxo, veredito × rótulo, resumo (sem Streamlit)
 │   ├── decisions.py            # decisão do analista (aprovar/bloquear), status e fila (sem Streamlit)
+│   ├── investigation.py        # blocos da investigação, comuns à Central e ao Monitor ao Vivo
 │   ├── ui.py                   # formatação pt-BR, cartões, mapa e estilo de tabela compartilhados
 │   └── views/                  # uma página por módulo
 │       ├── overview.py         # PRODUTO: Visão Geral (proposta do Sentinel)
@@ -240,6 +241,18 @@ frequentes e o feed. **Modo apresentação** fixa a sequência sorteada (para
 ensaiar a demonstração); **Gerar 10 agora** preenche o painel sem esperar.
 Nada é gravado no banco.
 
+**Investigando uma transação do fluxo.** Clicar numa linha do feed, ou em
+**Analisar** na "Última transação", abre a janela **Transação ao vivo #n**:
+Risk Score, nível e ação; veredito × rótulo real e o cenário real; um bloco
+curto **por que o motor acertou ou errou** (num falso positivo, os sinais que
+dispararam; numa fraude aprovada, o cenário e os sinais insuficientes); os
+motivos do motor, a ficha (com o tempo de decisão), o mapa residência ×
+compra e as principais características. Esse texto usa só os dados do próprio
+evento, e o motor continua sem ver o rótulo. Com a janela aberta o fluxo fica
+**pausado**; ao fechar, ele retoma se "Transmitir ao vivo" estava ligado. A
+janela é **somente de leitura**: as transações do fluxo não existem no banco,
+então não há aprovar nem bloquear.
+
 #### Central de Transações
 
 Precisa do banco sintético (`python scripts/generate_mock_data.py`, seção
@@ -259,11 +272,8 @@ vai acontecer) e não há `st.cache_*` rodando a análise. Só o clique em
 4. **tabela investigável**, ordenada por Risk Score decrescente (colorido
    por nível), com filtros de nível, ação, cliente, perfil, faixa de valor e
    conjunto (treino/validação/teste). Clicar numa linha — ou digitar o ID da
-   transação — abre o **painel de investigação**: valor, cidade, horário,
-   cliente, local habitual, distância da residência, dispositivo, score do ML
-   e das regras separados, Risk Score final, nível, ação recomendada, os
-   motivos em português e um mapa (residência, local da compra e a linha
-   entre eles);
+   transação e confirmar em "Abrir investigação" — abre a **janela de
+   investigação** (um ID que não existe mostra um aviso e não abre nada);
 5. **eficiência medida ao vivo**: a decisão do sistema contra o rótulo da
    simulação (`is_fraud`) — fraudes capturadas, falsos positivos, matriz de
    confusão — calculada **só sobre os clientes de teste** (o mesmo split por
@@ -273,16 +283,34 @@ vai acontecer) e não há `st.cache_*` rodando a análise. Só o clique em
    sozinha, a cada característica (coeficientes sobre features
    padronizadas), do maior para o menor efeito.
 
-No painel de investigação, a média e a janela de horário do cliente são as
-**estimadas das compras anteriores** àquela transação, as mesmas com que o
-motor a comparou (vazias nas primeiras compras do cliente).
+**A janela de investigação** abre na hora, por cima da página, de qualquer
+ponto de entrada: o botão **Investigar** dos cinco casos mais arriscados,
+**Abrir próxima da fila**, uma linha da mini-tabela da fila ou da tabela
+principal e a busca por ID. Ela mostra valor, cidade, horário, cliente, local
+habitual, distância da residência, dispositivo, score do ML e das regras
+separados, Risk Score final, nível, ação recomendada, os motivos em português
+e um mapa (residência, local da compra e a linha entre eles), com o aviso de
+dados simulados. Fechar (X, clique fora ou Esc) não a reabre.
 
-**Decisão do analista — o motor recomenda, o analista decide.** O painel de
+Nela, a média e a janela de horário do cliente são as **estimadas das compras
+anteriores** àquela transação, as mesmas com que o motor a comparou (vazias
+nas primeiras compras do cliente).
+
+No fim da janela, **Como o ML calculou este score** abre a conta daquela
+transação: característica, valor, z, coeficiente e contribuição, o intercepto,
+a soma e a probabilidade até o score do ML, com o aviso de que ele não é
+probabilidade calibrada. Média, desvio e coeficientes são os do modelo treinado
+na análise; a aritmética é a do `explain` de `src/risk/ml_from_scratch.py`.
+
+**Decisão do analista — o motor recomenda, o analista decide.** A janela de
 investigação tem os botões **Aprovar transação**, **Bloquear transação** e
-**Desfazer decisão**, com uma observação opcional. A seção **Fila do
-analista** reúne o que o motor não aprovou e ainda espera decisão (da mais
-arriscada para a menos), com "Abrir próxima da fila" e "Ver fila na tabela".
-A tabela ganha a coluna e o filtro **Status**:
+**Desfazer decisão**, com uma observação opcional; os contadores atrás dela se
+atualizam e **Próxima da fila →** troca de transação sem fechá-la. A seção
+**Fila do analista** reúne o que o motor não aprovou e ainda espera decisão,
+com "Abrir próxima da fila", uma mini-tabela com as **10 mais arriscadas
+pendentes** (clicável) e **Ver fila completa na tabela**, que filtra a tabela
+principal para toda a fila (limpando os demais filtros), avisa quantas
+transações são e rola até ela. A tabela ganha a coluna e o filtro **Status**:
 
 | Recomendação do motor | Sem decisão do analista | Com decisão |
 |---|---|---|
@@ -570,9 +598,11 @@ gradiente, PR-AUC), com testes que comparam os dois resultados:
 - [`notebooks/02_ml_do_zero.ipynb`](notebooks/02_ml_do_zero.ipynb): cada passo
   executado sobre o domínio sintético, incluindo a conta de uma transação;
 - [`src/risk/ml_from_scratch.py`](src/risk/ml_from_scratch.py): a
-  implementação em NumPy (o motor não a usa);
+  implementação em NumPy (o motor não a usa para decidir);
   [`tests/test_ml_from_scratch.py`](tests/test_ml_from_scratch.py) prova a
-  equivalência.
+  equivalência;
+- na própria tela: a janela de investigação da Central tem **Como o ML calculou
+  este score**, com a conta da transação aberta.
 
 ## 8. Metodologia de avaliação
 
@@ -619,7 +649,7 @@ pull request para a `main`, com Python 3.12 e as versões fixadas em
 `requirements.txt` (`.github/workflows/tests.yml`). Um PR com teste
 falhando aparece marcado em vermelho antes do merge.
 
-1.322 testes (a maioria parametrizações da escala de exibição), nenhum depende de dados baixados/gerados manualmente:
+1.353 testes (a maioria parametrizações da escala de exibição), nenhum depende de dados baixados/gerados manualmente:
 
 - **Camada de avaliação (Kaggle)**: separação entre escore e decisão,
   AUC-PR, thresholds inválidos, validação cruzada (5 folds, threshold
@@ -648,10 +678,21 @@ falhando aparece marcado em vermelho antes do merge.
   `tests/test_app_transactions.py`): a camada de análise produz os mesmos
   pesos, faixas e decisões que `evaluate_risk_engine` e
   `RiskEngine.assess_frame`; a eficiência usa só clientes de teste (estragar
-  os rótulos de treino/validação não a altera); filtros; painel coerente com
-  a tabela. Com `AppTest`: a página abre vazia e **não executa a análise** ao
-  abrir, os resultados só existem depois do clique, e filtros/seleção não a
-  reexecutam. Usam um SQLite temporário em arquivo, nunca o banco real.
+  os rótulos de treino/validação não a altera); filtros; janela de
+  investigação coerente com a tabela. Com `AppTest`: a página abre vazia e
+  **não executa a análise** ao abrir, os resultados só existem depois do
+  clique, filtros/seleção não a reexecutam, cada ponto de entrada abre a
+  janela, fechar não a reabre e as decisões e a fila se atualizam
+  (`tests/test_app_decisions.py`); a conta do ML mostrada na janela fecha
+  exatamente no score do motor. Usam um SQLite temporário em arquivo, nunca o
+  banco real.
+- **Monitor ao Vivo** (`tests/test_app_live_monitor.py`): o fluxo e o
+  resumo; a janela da transação pausa e retoma o fluxo sem perder nem
+  duplicar eventos, não grava nada no banco e mostra veredito, rótulo e
+  acerto corretos em falso positivo, falso negativo e acerto. Fechar a janela
+  e clicar numa linha não têm API pública no `AppTest`, então
+  `tests/apptest_helpers.py` simula esses dois eventos com a API interna; o
+  que acontece no navegador (aparência, rolagem) é conferido à mão.
 - **Simulador** (`tests/test_app_simulator.py`,
   `tests/test_app_simulator_page.py`): os cenários são calculados do
   histórico de cada um dos 130 clientes e só preenchem o formulário; cada
@@ -688,6 +729,8 @@ falhando aparece marcado em vermelho antes do merge.
 - [x] Avaliação temporal, volume de alertas e limiar por custo no benchmark público (`src/benchmark.py`).
 - [x] Dependências fixadas e testes automáticos no GitHub Actions (`.github/workflows/tests.yml`).
 - [x] Hábitos estimados do histórico, ruído legítimo no gerador e pesos do ML na Central (`docs/RISK_ENGINE.md`, seção 6.2).
+- [x] Investigação numa janela na Central (abre na hora, com a fila clicável) e Monitor ao Vivo investigável (`app/investigation.py`).
+- [x] ML explicado do zero (`src/risk/ml_from_scratch.py`, `docs/ML_EXPLICADO.md`) e a conta de cada transação na janela de investigação.
 - [x] Rodar `scripts/run_kaggle_benchmark.py` com o dataset real e registrar os números (`docs/VALIDACAO.md`, seção 2).
 - [ ] Validar com dados reais rotulados de uma instituição, separados por período, com limiares por custo (`docs/VALIDACAO.md`, seção 3).
 - [ ] Ajustar hiperparâmetros e comparar com balanceamento via SMOTE (não só `class_weight`).
