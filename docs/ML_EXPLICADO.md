@@ -29,6 +29,7 @@ só com NumPy, e os testes mostram que o resultado é o mesmo.
 | Combinação do ML com as regras | [`src/risk/engine.py`](../src/risk/engine.py): `combine_scores` |
 | Escolha do peso na validação | [`src/risk/report.py`](../src/risk/report.py): `choose_rules_weight` |
 | Provas de equivalência | [`tests/test_ml_from_scratch.py`](../tests/test_ml_from_scratch.py) |
+| A conta de uma transação na tela | Central de Transações → janela de investigação → **Como o ML calculou este score**: [`app/risk_analysis.py`](../app/risk_analysis.py): `explain_ml` (o `explain` do zero com os pesos do modelo do motor) |
 
 ## Os dados
 
@@ -195,7 +196,8 @@ infla `p`. O score serve para ordenar por risco.
 
 **Por que `channel_rarity` é negativo?** Colinearidade com `is_online`: as duas
 carregam informação parecida e dividem o efeito. Não se lê esse coeficiente
-sozinho.
+sozinho. Isso aparece na tela: as regras podem listar "canal raro" como motivo
+enquanto, na conta do ML, a contribuição dessa característica é negativa.
 
 **O ML é melhor que o motor?** No teste da seed 42, sim (PR-AUC 0,754 contra
 0,694). Em 3 das 5 seeds testadas o motor fica à frente

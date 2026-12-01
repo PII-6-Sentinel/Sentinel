@@ -59,7 +59,8 @@ from src.risk.evaluation import (
     recall_by_scenario,
     split_by_customer,
 )
-from src.risk.ml_score import MLScorer
+from src.risk.ml_from_scratch import ScratchLogisticRegression, Standardizer
+from src.risk.ml_score import ML_FEATURES, MLScorer, ml_feature_matrix
 from src.risk.report import (
     TARGET_BLOCK_PRECISION,
     TARGET_RECALL,
@@ -89,7 +90,7 @@ STEP_LABELS = [STEP_LOAD, STEP_FEATURES, STEP_ML, STEP_RULES, STEP_COMBINE, STEP
 # Chamado com (rótulo, None) ao começar a etapa e (rótulo, segundos) ao terminar.
 ProgressCallback = Callable[[str, "float | None"], None]
 
-# Colunas da tabela de risco que o painel de investigação também exibe.
+# Colunas da tabela de risco que a janela de investigação também exibe.
 _FEATURE_COLUMNS_FOR_PANEL = [
     "transaction_id",
     # hábito estimado com que a transação foi comparada (vazio sem histórico)
@@ -463,6 +464,54 @@ ML_FEATURE_LABEL = {
     "is_contactless": "Pagamento por aproximação",
     "channel_rarity": "Canal raro para o cliente",
 }
+
+
+@dataclass(frozen=True)
+class MLExplanation:
+    """A conta do score de ML de uma transação, passo a passo."""
+
+    table: pd.DataFrame  # caracteristica, valor, z, coeficiente, contribuicao (maior efeito primeiro)
+    intercept: float
+    total: float  # s = intercepto + soma das contribuições
+    probability: float  # p = 1 / (1 + e^(-s))
+    score: float  # 100 × p, o "Score do ML" (não é probabilidade calibrada)
+
+
+def explain_ml(result: AnalysisResult, transaction_id: int) -> MLExplanation:
+    """Abre a conta do score de ML de UMA transação.
+
+    A aritmética é a de `ScratchLogisticRegression.explain`
+    (src/risk/ml_from_scratch.py); média, desvio, coeficientes e intercepto
+    são os do modelo DO MOTOR (o pipeline do scikit-learn treinado nesta
+    análise), então a soma fecha exatamente no score de ML exibido. Nada é
+    treinado aqui.
+    """
+    pipeline = result.engine.ml_model.pipeline
+    scaler, model = pipeline.named_steps["scaler"], pipeline.named_steps["model"]
+    didactic = ScratchLogisticRegression(
+        coef_=model.coef_[0],
+        intercept_=float(model.intercept_[0]),
+        scaler_=Standardizer(scaler.mean_, scaler.scale_),
+    )
+    x = ml_feature_matrix(result.features.loc[[transaction_id]]).to_numpy(dtype=float)[0]
+    steps = didactic.explain(x, ML_FEATURES)
+    table = pd.DataFrame(
+        {
+            "caracteristica": [ML_FEATURE_LABEL.get(name, name) for name in steps["features"]],
+            "valor": steps["valor"],
+            "z": steps["z"],
+            "coeficiente": steps["coef"],
+            "contribuicao": steps["contribuicao"],
+        }
+    )
+    order = table["contribuicao"].abs().sort_values(ascending=False, kind="stable").index
+    return MLExplanation(
+        table=table.loc[order].reset_index(drop=True),
+        intercept=steps["intercepto"],
+        total=steps["soma"],
+        probability=steps["probabilidade"],
+        score=steps["probabilidade"] * 100.0,
+    )
 
 
 def model_weights(result: AnalysisResult) -> list[tuple[str, float]]:
