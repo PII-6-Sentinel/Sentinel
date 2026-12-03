@@ -89,13 +89,16 @@ from ui import (
     fmt_int,
     fmt_km,
     fmt_pct,
+    lean_columns,
     level_badge,
     metrics_caveat,
     panel,
     reasons_list,
+    row_html,
     score_badge,
     simulation_notice,
     style_levels,
+    verdict_chips,
 )
 
 CENTRAL_KEY = "risk_analysis"  # resultado da Central de Transações (ver views/transactions.py)
@@ -114,7 +117,8 @@ SIMULATION_NOTICE = (
     f"{PROTOTYPE_NOTICE}. O fluxo vem do gerador do domínio sintético, e o \"rótulo real\" é o do gerador, "
     "não fraude real"
 )
-FEED_ROWS = 50
+FEED_ROWS = 50  # linhas da tabela completa
+FEED_PREVIEW = 8  # linhas da lista no topo do feed
 
 
 # ----------------------------------------------------------------------
@@ -482,29 +486,85 @@ def _style_feed(display: pd.DataFrame) -> pd.DataFrame:
     return styles
 
 
+FEED_TABLE_COLUMNS = ["#", "Cliente", "Valor", "Cidade", "Veredito", "Rótulo real", "Acerto", "Risk Score", "Nível", "Ação"]
+
+
+def _feed_row(e: LiveEvent) -> None:
+    """Uma transação do fluxo como linha: veredito × rótulo real com texto e
+    ícone de acerto, e o botão que abre a mesma janela do "Analisar".
+    """
+    a = e.assessment
+    with st.container(key=f"sx-row-live-{e.seq}", horizontal=True, vertical_alignment="center", wrap=False):
+        st.markdown(
+            row_html(
+                a.level,
+                a.risk_score,
+                f"#{e.seq} · {esc(e.customer_name)}",
+                f"{esc(e.city)} · {esc(e.channel_label)}",
+                e.amount,
+                e.timestamp,
+                a.action,
+                middle=verdict_chips(e.flagged, e.is_fraud, e.correct),
+            ),
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        st.button(
+            "Analisar",
+            key=f"live_row_{e.seq}",
+            on_click=_open_event,
+            args=(e,),
+            help=f"Analisar a transação #{e.seq} numa janela (o fluxo pausa)",
+        )
+
+
 def _feed(frame, events: list[LiveEvent]) -> None:
-    st.subheader(f"Feed de transações (últimas {min(FEED_ROWS, len(frame))})")
-    st.caption("Clique numa linha para analisar a transação numa janela; o fluxo pausa enquanto ela estiver aberta.")
-    table = frame.head(FEED_ROWS).drop(columns=["lat", "lon"])
-    table["Ação"] = table["Ação"].map(ACTION_LABEL)
-    styled = table.style.format(
-        {
-            "Chegada": lambda t: t.strftime("%H:%M:%S"),
-            "Data/hora": lambda t: t.strftime("%d/%m/%Y %H:%M"),
-            "Valor": fmt_brl,
-            "Distância (km)": lambda v: fmt_int(v),
-            "Decisão (ms)": _fmt_ms,
-        }
-    ).apply(_style_feed, axis=None)
-    key = f"live_feed_{st.session_state.get(NONCE_KEY, 0)}"
-    shown = events[::-1][:FEED_ROWS]  # mesma ordem da tabela: mais recente primeiro
-    st.dataframe(
-        styled,
-        hide_index=True,
-        key=key,
-        on_select=functools.partial(_pick_row, key, shown),
-        selection_mode="single-row",
+    st.subheader("Feed de transações")
+    st.caption(
+        f"As {min(FEED_PREVIEW, len(events))} mais recentes; \"Analisar\" abre a transação numa janela e o fluxo pausa "
+        "enquanto ela estiver aberta."
     )
+    with st.container(key="sx-list-live"):
+        for e in events[::-1][:FEED_PREVIEW]:
+            _feed_row(e)
+
+    # rótulo fixo: se mudasse a cada transação, o expansor fecharia sozinho
+    with st.expander("Ver tabela completa"):
+        table = frame.head(FEED_ROWS).drop(columns=["lat", "lon"])
+        table["Ação"] = table["Ação"].map(ACTION_LABEL)
+        styled = table.style.format(
+            {
+                "Chegada": lambda t: t.strftime("%H:%M:%S"),
+                "Data/hora": lambda t: t.strftime("%d/%m/%Y %H:%M"),
+                "Valor": fmt_brl,
+                "Distância (km)": lambda v: fmt_int(v),
+                "Decisão (ms)": _fmt_ms,
+            }
+        ).apply(_style_feed, axis=None)
+        key = f"live_feed_{st.session_state.get(NONCE_KEY, 0)}"
+        shown = events[::-1][:FEED_ROWS]  # mesma ordem da tabela: mais recente primeiro
+        st.dataframe(
+            styled,
+            hide_index=True,
+            key=key,
+            on_select=functools.partial(_pick_row, key, shown),
+            selection_mode="single-row",
+            # o resto (chegada, canal, cenário, distância...) está na janela
+            column_order=FEED_TABLE_COLUMNS,
+            column_config=lean_columns(
+                ("#", st.column_config.NumberColumn("#", width=48, format="%d")),
+                ("Cliente", st.column_config.TextColumn("Cliente", width=156)),
+                ("Valor", st.column_config.Column("Valor", width=104, alignment="right")),
+                ("Cidade", st.column_config.TextColumn("Cidade", width=108)),
+                ("Veredito", st.column_config.TextColumn("Veredito", width=100)),
+                ("Rótulo real", st.column_config.TextColumn("Rótulo real", width=96)),
+                ("Acerto", st.column_config.TextColumn("Acerto", width=64, alignment="center")),
+                ("Risk Score", st.column_config.NumberColumn("Risk Score", width=84, format="%d", alignment="center")),
+                ("Nível", st.column_config.TextColumn("Nível", width=76, alignment="center")),
+                ("Ação", st.column_config.TextColumn("Ação", width=84)),
+            ),
+        )
+        st.caption(f"Últimas {min(FEED_ROWS, len(frame))} transações. Clique numa linha para analisá-la.")
 
 
 # ----------------------------------------------------------------------
