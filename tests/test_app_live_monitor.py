@@ -344,13 +344,25 @@ def _db_counts(db) -> tuple[int, int]:
         return s.scalar(select(func.count()).select_from(Transaction)), decisions
 
 
-def test_selecting_a_feed_row_opens_that_event_and_pauses_the_stream(page):
+def _row_seqs(at: AppTest) -> list[int]:
+    """Números (#) das linhas do feed, na ordem em que aparecem."""
+    prefix = "live_row_"
+    return [int(str(b.key).removeprefix(prefix)) for b in at.button if str(b.key).startswith(prefix)]
+
+
+def _open_row(at: AppTest, i: int) -> int:
+    """Clica em "Analisar" na i-ésima linha do feed; devolve o # da transação."""
+    seq = _row_seqs(at)[i]
+    at.button(key=f"live_row_{seq}").click().run()
+    return seq
+
+
+def test_analyze_on_a_feed_row_opens_that_event_and_pauses_the_stream(page):
     _burst(page)
     page.toggle(key="live_running").set_value(True).run()
     before = [e.seq for e in _events(page)]
-    shown_seq = int(dataframe(page, "live_feed").value["#"].iloc[3])
 
-    select_row(page, "live_feed", 3)
+    shown_seq = _open_row(page, 3)
 
     assert not page.exception
     assert page.session_state["live_dialog_event"].seq == shown_seq
@@ -366,7 +378,7 @@ def test_selecting_a_feed_row_opens_that_event_and_pauses_the_stream(page):
 def test_closing_the_window_resumes_the_stream_without_losing_or_doubling(page):
     _burst(page)
     page.toggle(key="live_running").set_value(True).run()
-    select_row(page, "live_feed", 0)
+    _open_row(page, 0)
     during = [e.seq for e in _events(page)]
     feed_key = dataframe(page, "live_feed").key
 
@@ -384,10 +396,34 @@ def test_closing_the_window_resumes_the_stream_without_losing_or_doubling(page):
 
 def test_a_stopped_stream_stays_stopped_after_closing(page):
     _burst(page)
-    select_row(page, "live_feed", 2)
+    _open_row(page, 2)
     close_dialog(page)
     assert page.toggle(key="live_running").value is False
     assert len(_events(page)) == 10
+
+
+def test_feed_rows_show_the_latest_events_newest_first_with_verdict_and_label(page):
+    _burst(page)
+    events = _events(page)
+    assert _row_seqs(page) == [e.seq for e in events[::-1][:8]]
+    rows = [m.value for m in page.markdown if 'class="sx-row"' in m.value]
+    assert len(rows) == 8
+    for e, html in zip(events[::-1], rows):
+        assert f"#{e.seq} · " in html
+        # veredito e rótulo real com texto, e o acerto com ícone E palavra
+        assert ("Fraudulenta" if e.flagged else "Legítima") in html
+        assert ("real: fraude" if e.is_fraud else "real: legítima") in html
+        assert ("✓ acertou" if e.correct else "✗ errou") in html
+
+
+def test_selecting_a_row_of_the_full_table_still_opens_that_event(page):
+    _burst(page)
+    assert any(x.label == "Ver tabela completa" for x in page.expander)
+    table = dataframe(page, "live_feed").value
+    assert len(table) == 10 and "Acerto" in table.columns and "Cenário" in table.columns
+    shown_seq = int(table["#"].iloc[3])
+    select_row(page, "live_feed", 3)
+    assert dialog_title(page) == _title(shown_seq)
 
 
 def test_analyze_button_opens_the_latest_transaction(page):
@@ -401,7 +437,7 @@ def test_analyze_button_opens_the_latest_transaction(page):
 
 def test_clearing_the_stream_forgets_the_open_event(page):
     _burst(page)
-    select_row(page, "live_feed", 0)
+    _open_row(page, 0)
     close_dialog(page)
     next(b for b in page.button if b.label == "Limpar fluxo").click().run()
     assert "live_dialog_event" not in page.session_state and dialog_title(page) is None
@@ -410,7 +446,7 @@ def test_clearing_the_stream_forgets_the_open_event(page):
 def test_the_window_is_read_only_and_writes_nothing(page, db):
     before = _db_counts(db)
     _burst(page)
-    select_row(page, "live_feed", 1)
+    _open_row(page, 1)
     assert "Somente análise" in _html(page)
     assert not {"tx_approve", "tx_block", "tx_undo"} & {b.key for b in page.button}
     assert not [b for b in page.button if "Aprovar" in b.label or "Bloquear" in b.label]
@@ -420,7 +456,7 @@ def test_the_window_is_read_only_and_writes_nothing(page, db):
 
 def test_window_has_the_score_reasons_record_map_and_features(page):
     _burst(page)
-    select_row(page, "live_feed", 0)
+    _open_row(page, 0)
     event = page.session_state["live_dialog_event"]
     text = _html(page)
     for expected in (
