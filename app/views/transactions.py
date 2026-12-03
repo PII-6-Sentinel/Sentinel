@@ -90,6 +90,7 @@ from ui import (
     fmt_pct,
     fmt_seconds,
     html_table,
+    lean_columns,
     metrics_caveat,
     panel,
     simulation_notice,
@@ -542,6 +543,9 @@ def _styled(display: pd.DataFrame):
     ).apply(style_levels, axis=None)
 
 
+TABLE_COLUMNS = ["Cliente", "Valor", "Cidade", "Risk Score", "Nível", "Ação", "Status"]
+
+
 def _render_table(view) -> None:
     """Tabela ordenada por Risk Score decrescente; clicar numa linha abre a
     janela de investigação.
@@ -566,6 +570,10 @@ def _render_table(view) -> None:
         _styled(display),
         hide_index=True,
         height=420,
+        # o essencial à vista; ID, canal, data e conjunto seguem nos dados
+        # (filtros e testes) e aparecem na janela de investigação
+        column_order=TABLE_COLUMNS,
+        column_config=lean_columns(),
         on_select=functools.partial(_pick_row, key, [int(i) for i in view["transaction_id"]]),
         selection_mode="single-row",
         key=key,

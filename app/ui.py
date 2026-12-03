@@ -399,6 +399,27 @@ def location_map(row) -> go.Figure:
     return fig
 
 
+# Colunas das tabelas enxutas: larguras mínimas que, somadas, cabem na área
+# de conteúdo de 1152 px sem rolagem lateral (a última coluna estica para
+# preencher). O Risk Score fica como número na cor do nível (style_levels):
+# a ProgressColumn só aceita UMA cor por coluna, e uma barra azul num caso de
+# risco alto contradiria o nível ao lado.
+LEAN_COLUMNS = {
+    "Cliente": st.column_config.TextColumn("Cliente", width=176),
+    "Valor": st.column_config.Column("Valor", width=104, alignment="right"),
+    "Cidade": st.column_config.TextColumn("Cidade", width=128),
+    "Risk Score": st.column_config.NumberColumn("Risk Score", width=88, format="%d", alignment="center"),
+    "Nível": st.column_config.TextColumn("Nível", width=72, alignment="center"),
+    "Ação": st.column_config.TextColumn("Ação", width=84),
+    "Status": st.column_config.TextColumn("Status", width=184),
+}
+
+
+def lean_columns(*extra: tuple[str, object]) -> dict:
+    """`LEAN_COLUMNS` mais as colunas próprias de uma tabela."""
+    return {**LEAN_COLUMNS, **dict(extra)}
+
+
 def style_levels(display):
     """Colore a tabela pelo nível (vetorizado): o Risk Score ganha a cor do
     nível em negrito; a coluna Nível, a cor sobre o fundo da mesma cor a 14%

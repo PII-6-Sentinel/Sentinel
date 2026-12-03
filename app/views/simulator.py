@@ -55,6 +55,7 @@ from ui import (
     fmt_seconds,
     html_table,
     kv_table,
+    lean_columns,
     level_badge,
     location_map,
     md_brl,
@@ -407,6 +408,9 @@ def _clear_history() -> None:
     st.session_state.pop(HISTORY_KEY, None)
 
 
+HISTORY_COLUMNS = ["#", "Cliente", "Valor", "Cidade", "Risk Score", "Nível", "Ação", "ML", "Regras"]
+
+
 def _render_history() -> None:
     st.subheader("Histórico da sessão")
     history = st.session_state.get(HISTORY_KEY, [])
@@ -419,7 +423,19 @@ def _render_history() -> None:
     styled = table.style.format(
         {"Valor": fmt_brl, "Data/hora": lambda t: pd.Timestamp(t).strftime("%d/%m/%Y %H:%M"), "ML": "{:.0f}", "Regras": "{:.0f}"}
     ).apply(style_levels, axis=None)
-    st.dataframe(styled, hide_index=True, key="sim_history_table")
+    st.dataframe(
+        styled,
+        hide_index=True,
+        key="sim_history_table",
+        # canal e data/hora seguem nos dados; o resultado completo de cada
+        # análise é o que aparece acima, ao rodar
+        column_order=HISTORY_COLUMNS,
+        column_config=lean_columns(
+            ("#", st.column_config.NumberColumn("#", width=48, format="%d")),
+            ("ML", st.column_config.Column("ML", width=64, alignment="center")),
+            ("Regras", st.column_config.Column("Regras", width=72, alignment="center")),
+        ),
+    )
     st.caption("Guardado só nesta sessão do navegador — nada é gravado no banco.")
     st.button("Limpar histórico", key="sim_clear_history", on_click=_clear_history)
 
