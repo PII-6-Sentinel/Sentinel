@@ -29,7 +29,7 @@ justificativa metodológica completa da via sintética.
 Sentinel/
 ├── app/                       # aplicação Streamlit (apresentação/demo)
 │   ├── app.py                 # ponto de entrada: streamlit run app/app.py
-│   ├── theme.py                # paleta de cores e CSS
+│   ├── theme.py                # paleta de cores e CSS (identidade: tema escuro, abertura com a marca, listas em vez de grades)
 │   ├── risk_analysis.py        # camada fina sobre src/risk/ para a Central (sem Streamlit, sem cache)
 │   ├── simulator.py            # camada fina do Simulador: contexto do cliente, cenários, raciocínio (sem Streamlit)
 │   ├── live_monitor.py         # camada fina do Monitor ao Vivo: fluxo, veredito × rótulo, resumo (sem Streamlit)
