@@ -27,8 +27,9 @@ if str(APP_DIR) not in sys.path:
 
 import decisions as dc  # noqa: E402
 import risk_analysis as ra  # noqa: E402
+import theme  # noqa: E402
 import ui  # noqa: E402
-from tests.apptest_helpers import close_dialog, dataframe, dialog_title, select_row  # noqa: E402
+from tests.apptest_helpers import close_dialog, dataframe, dialog_title  # noqa: E402
 
 from src.synthetic.models import Transaction  # noqa: E402
 
@@ -288,28 +289,54 @@ def test_closing_after_a_decision_does_not_reopen_the_window(central, db_copy):
     assert _panel_id(central) is None
 
 
+def _queue_row_ids(at: AppTest) -> list[int]:
+    """IDs das linhas da fila, na ordem em que aparecem (um botão por linha)."""
+    prefix = "tx_queue_open_"
+    return [int(str(b.key).removeprefix(prefix)) for b in at.button if str(b.key).startswith(prefix)]
+
+
 def test_queue_preview_lists_only_pending_ones_by_risk_score_descending(central, db_copy):
-    preview = dataframe(central, "tx_queue_rows").value
+    ids = _queue_row_ids(central)
     frame = _status_frame(central, db_copy)
     pending = frame[frame["status"].isin(dc.QUEUE_STATUSES)]
-    assert len(preview) == min(10, len(pending))
-    assert set(preview["Status"]) <= set(dc.QUEUE_STATUSES)
-    assert preview["Risk Score"].is_monotonic_decreasing
-    assert preview["ID"].tolist() == dc.review_queue(frame)["transaction_id"].head(10).tolist()
+    assert len(ids) == min(10, len(pending))
+    rows = frame.set_index("transaction_id").loc[ids]
+    assert set(rows["status"]) <= set(dc.QUEUE_STATUSES)
+    assert rows["risk_score"].is_monotonic_decreasing
+    # os mesmos IDs, na mesma ordem, que a tabela antiga da fila mostrava
+    assert ids == dc.review_queue(frame)["transaction_id"].head(10).tolist()
+
+
+def test_queue_rows_show_the_case_in_the_level_color(central, db_copy):
+    frame = _status_frame(central, db_copy).set_index("transaction_id")
+    rows = [m.value for m in central.markdown if 'class="sx-row"' in m.value]
+    ids = _queue_row_ids(central)
+    assert len(rows) == len(ids)
+    for tx_id, html in zip(ids, rows):
+        row = frame.loc[tx_id]
+        assert f"--lvl:{theme.LEVEL_COLORS[row['level']]}" in html
+        assert f'class="sx-row-score">{row["risk_score"]}<' in html
+        assert ui.esc(row["customer"]) in html and ui.fmt_brl(row["amount"]) in html
+        assert ui.level_badge(row["level"]) in html and ui.action_chip(row["action"]) in html
 
 
 def test_queue_preview_drops_a_transaction_once_decided(central, db_copy):
-    first = int(dataframe(central, "tx_queue_rows").value["ID"].iloc[0])
-    select_row(central, "tx_queue_rows", 0)
+    first = _queue_row_ids(central)[0]
+    central.button(key=f"tx_queue_open_{first}").click().run()
     assert _panel_id(central) == first
     central.button(key="tx_block").click().run()
-    assert first not in set(dataframe(central, "tx_queue_rows").value["ID"])
+    assert first not in _queue_row_ids(central)
 
 
-def test_clicking_a_queue_preview_row_opens_that_transaction(central, db_copy):
-    expected = int(dataframe(central, "tx_queue_rows").value["ID"].iloc[4])
-    select_row(central, "tx_queue_rows", 4)
+def test_investigate_button_on_a_queue_row_opens_that_transaction(central, db_copy):
+    expected = _queue_row_ids(central)[4]
+    central.button(key=f"tx_queue_open_{expected}").click().run()
     assert _panel_id(central) == expected
+    # fechar e abrir outra linha troca o caso (nada fica preso à primeira)
+    close_dialog(central)
+    other = _queue_row_ids(central)[1]
+    central.button(key=f"tx_queue_open_{other}").click().run()
+    assert _panel_id(central) == other
 
 
 def test_next_in_queue_walks_until_the_queue_is_empty(central, db_copy):
@@ -337,7 +364,7 @@ def test_next_in_queue_walks_until_the_queue_is_empty(central, db_copy):
     assert "tx_panel_next" not in [b.key for b in central.button]
     assert central.button(key="tx_queue_next").disabled
     assert _queue_count(central) == 0
-    assert not any(str(d.key).startswith("tx_queue_rows") for d in central.dataframe)
+    assert _queue_row_ids(central) == []
 
 
 def test_show_full_queue_filters_the_table_and_says_how_many(central, db_copy):

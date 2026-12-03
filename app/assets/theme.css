@@ -471,3 +471,52 @@ hr { border-color: var(--divider) !important; }
 /* st.subheader e .sx-section-title passam a ter o mesmo peso visual */
 [data-testid="stHeading"] h2, [data-testid="stHeading"] h3 { font-size: 24px; line-height: 30px; letter-spacing: -0.02em; }
 .sx-section-title { font-size: 24px; line-height: 30px; font-weight: 600; letter-spacing: -0.02em; margin: 8px 0 16px; }
+
+/* ---------- linhas (fila e feed) num cartão ---------- */
+[class*="st-key-sx-list"] {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card);
+  gap: 0 !important; overflow: hidden;
+}
+[class*="st-key-sx-row-"] {
+  padding: 12px 16px 12px 0; border-top: 1px solid var(--divider); gap: 12px !important;
+  transition: background .15s ease;
+}
+[class*="st-key-sx-list"] > [class*="st-key-sx-row-"]:first-child,
+[class*="st-key-sx-list"] > [data-testid="stLayoutWrapper"]:first-child [class*="st-key-sx-row-"] { border-top: none; }
+[class*="st-key-sx-row-"]:hover { background: rgba(255,255,255,0.03); }
+[class*="st-key-sx-row-"] [data-testid="stMarkdownContainer"] { margin-bottom: 0 !important; }
+[class*="st-key-sx-row-"] > [data-testid="stElementContainer"]:has(.sx-row) { flex: 1 1 auto; min-width: 0; }
+[class*="st-key-sx-row-"] > [data-testid="stElementContainer"]:has(.stButton) { flex: none; width: auto !important; }
+[class*="st-key-sx-row-"] [data-testid^="stBaseButton"] { min-height: 34px; padding: 6px 16px; font-size: 14px; line-height: 20px; }
+.sx-row { display: flex; align-items: center; gap: 16px; min-width: 0; border-left: 3px solid var(--lvl); padding-left: 16px; min-height: 44px; }
+.sx-row-score { flex: none; width: 56px; white-space: nowrap; font-size: 26px; line-height: 28px; font-weight: 700; letter-spacing: -0.03em; color: var(--lvl); }
+.sx-row-who { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; }
+.sx-row-who b { font-size: 15px; line-height: 21px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sx-row-who small, .sx-row-amount small { font-size: 13px; line-height: 18px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sx-row-amount { flex: none; width: 112px; display: flex; flex-direction: column; text-align: right; font-size: 15px; line-height: 21px; font-weight: 600; color: var(--text); }
+.sx-row-tags { flex: none; display: flex; align-items: center; gap: 6px; }
+.sx-chip {
+  display: inline-block; border-radius: var(--radius-pill); padding: 2px 10px; font-size: 13px; line-height: 20px;
+  font-weight: 500; color: var(--text); background: var(--surface-raised);
+}
+.sx-verdicts { flex: none; display: flex; align-items: center; gap: 6px; }
+.sx-tag { display: inline-block; border-radius: var(--radius-pill); padding: 2px 10px; font-size: 12px; line-height: 18px; font-weight: 600; white-space: nowrap; }
+.sx-tag.fraud { color: var(--risk-high); background: var(--high-tint); }
+.sx-tag.legit { color: var(--accent); background: var(--accent-tint); }
+.sx-tag.soft { background: transparent; border: 1px solid var(--border); font-weight: 500; color: var(--text-secondary); }
+.sx-hit { font-size: 12px; line-height: 18px; font-weight: 600; white-space: nowrap; }
+.sx-hit.ok { color: var(--text); }
+.sx-hit.err { color: var(--risk-high); }
+@media (max-width: 1100px) { .sx-row-tags .sx-chip { display: none; } }
+
+/* ---------- Central: cartões dos suspeitos com a mesma altura ---------- */
+[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .sx-suspect) { align-items: stretch; }
+[data-testid="stColumn"]:has(.sx-suspect) > [data-testid="stVerticalBlock"] { height: 100%; }
+[data-testid="stColumn"]:has(.sx-suspect) [data-testid="stElementContainer"]:has(.sx-suspect) { flex: 1 1 auto; }
+[data-testid="stColumn"]:has(.sx-suspect) [data-testid="stElementContainer"]:has(.sx-suspect) > div,
+[data-testid="stColumn"]:has(.sx-suspect) [data-testid="stMarkdownContainer"]:has(.sx-suspect),
+[data-testid="stColumn"]:has(.sx-suspect) [data-testid="stMarkdownContainer"]:has(.sx-suspect) > div { height: 100%; margin-bottom: 0 !important; }
+.sx-suspect { height: 100%; min-height: 0; }
+[data-testid="stColumn"]:has(.sx-suspect) [data-testid="stElementContainer"]:has(.stButton) { margin-top: auto; }
+.sx-list-title { margin: 16px 0 12px; }
+[data-testid="stColumn"]:has(.sx-suspect) [data-testid="stMarkdown"]:has(.sx-suspect) > div { height: 100%; }

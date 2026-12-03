@@ -152,6 +152,52 @@ def level_badge(level: str) -> str:
     return f'<span class="level-badge {LEVEL_CSS[level]}">nível {esc(level)}</span>'
 
 
+def action_chip(action: str) -> str:
+    """Ação recomendada num chip neutro (o nível já carrega a cor)."""
+    return f'<span class="sx-chip">{ACTION_LABEL[action]}</span>'
+
+
+def fmt_short_dt(ts) -> str:
+    """Data curta das linhas: "05/06 · 16:04"."""
+    t = pd.Timestamp(ts)
+    return f"{t:%d/%m} · {t:%H:%M}"
+
+
+def verdict_chips(flagged: bool, is_fraud: bool, correct: bool) -> str:
+    """Veredito × rótulo real em dois selos com texto, mais o acerto com ícone
+    (✓/✗) e palavra: a informação nunca depende só da cor.
+    """
+    verdict = '<span class="sx-tag fraud">Fraudulenta</span>' if flagged else '<span class="sx-tag legit">Legítima</span>'
+    label = '<span class="sx-tag fraud soft">real: fraude</span>' if is_fraud else '<span class="sx-tag legit soft">real: legítima</span>'
+    hit = '<span class="sx-hit ok">✓ acertou</span>' if correct else '<span class="sx-hit err">✗ errou</span>'
+    return f'<span class="sx-verdicts">{verdict}{label}{hit}</span>'
+
+
+def row_html(
+    level: str,
+    score: int,
+    title: str,
+    subtitle: str,
+    amount: float,
+    when,
+    action: str,
+    middle: str = "",
+) -> str:
+    """Uma transação como linha de lista: barra e score na cor do nível,
+    cliente (e o que mais couber em `subtitle`), valor, data curta, selo de
+    nível e ação. `middle` entra antes do selo (os vereditos do Monitor).
+    Textos dinâmicos já chegam escapados.
+    """
+    return (
+        f'<div class="sx-row" style="--lvl:{LEVEL_COLORS[level]}">'
+        f'<span class="sx-row-score">{score}</span>'
+        f'<span class="sx-row-who"><b>{title}</b><small>{subtitle}</small></span>'
+        f'<span class="sx-row-amount">{fmt_brl(amount)}<small>{fmt_short_dt(when)}</small></span>'
+        f'{middle}<span class="sx-row-tags">{level_badge(level)}{action_chip(action)}</span>'
+        "</div>"
+    )
+
+
 def card(
     label: str,
     value: str,
