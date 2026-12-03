@@ -434,3 +434,35 @@ hr { border-color: var(--divider) !important; }
 [data-testid="stDialog"] [data-testid^="stBaseButton"] [data-testid="stMarkdownContainer"] p { white-space: normal !important; }
 /* e os cartões em HTML não se encostam (anula o margin-bottom negativo do markdown) */
 [data-testid="stDialog"] [data-testid="stMarkdownContainer"]:has(> .sx-card, > .metric-card) { margin-bottom: 0 !important; }
+
+/* ---------- abertura (splash) — só CSS, nunca bloqueia cliques ---------- */
+/* o contêiner do Streamlit sai do fluxo (sem espaço nem gap na página) */
+[data-testid="stElementContainer"]:has(.sx-splash) { position: absolute; width: 0; height: 0; margin: 0; padding: 0; overflow: visible; }
+.sx-splash {
+  position: fixed; inset: 0; z-index: 1000100; background: var(--bg);
+  display: flex; align-items: center; justify-content: center;
+  pointer-events: none;
+  /* segura ~0,9 s e some em ~0,4 s (total 1,3 s); trocar o nome A/B reinicia */
+  animation-duration: .4s; animation-delay: .9s; animation-timing-function: ease; animation-fill-mode: forwards;
+}
+.sx-splash * { pointer-events: none; }
+.sx-splash.short { animation-duration: .3s; animation-delay: .3s; }
+.sx-splash.a { animation-name: sxSplashA; }
+.sx-splash.b { animation-name: sxSplashB; }
+@keyframes sxSplashA { from { opacity: 1; visibility: visible; } to { opacity: 0; visibility: hidden; } }
+@keyframes sxSplashB { from { opacity: 1; visibility: visible; } to { opacity: 0; visibility: hidden; } }
+.sx-splash-box { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.sx-splash-logo { width: 72px; height: 72px; overflow: visible; }
+.sx-splash-logo .ring { transform-origin: 16px 16px; animation: sxRing 1.2s ease-in-out infinite; }
+.sx-splash-logo .dot { animation: sxDot .9s ease-in-out infinite; }
+.sx-splash-name { font-size: 28px; line-height: 32px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); }
+.sx-splash-bar { position: relative; width: 120px; height: 3px; border-radius: 2px; background: rgba(255,255,255,0.08); overflow: hidden; }
+.sx-splash-bar i { position: absolute; top: 0; left: 0; width: 40%; height: 100%; border-radius: 2px; background: var(--accent); animation: sxBar 1s ease-in-out infinite; }
+@keyframes sxRing { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.05); opacity: .7; } }
+@keyframes sxDot { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+@keyframes sxBar { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) {
+  .sx-splash, .sx-splash.short { animation-duration: .2s; animation-delay: .3s; }
+  .sx-splash-logo .ring, .sx-splash-logo .dot, .sx-splash-bar i { animation: none; }
+  .sx-splash-bar i { transform: none; width: 100%; opacity: .5; }
+}
