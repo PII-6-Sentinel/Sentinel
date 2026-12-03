@@ -466,3 +466,8 @@ hr { border-color: var(--divider) !important; }
   .sx-splash-logo .ring, .sx-splash-logo .dot, .sx-splash-bar i { animation: none; }
   .sx-splash-bar i { transform: none; width: 100%; opacity: .5; }
 }
+
+/* ---------- títulos de seção: um tamanho só ---------- */
+/* st.subheader e .sx-section-title passam a ter o mesmo peso visual */
+[data-testid="stHeading"] h2, [data-testid="stHeading"] h3 { font-size: 24px; line-height: 30px; letter-spacing: -0.02em; }
+.sx-section-title { font-size: 24px; line-height: 30px; font-weight: 600; letter-spacing: -0.02em; margin: 8px 0 16px; }
