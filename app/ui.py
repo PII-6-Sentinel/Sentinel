@@ -20,6 +20,7 @@ from theme import (
     DIVIDER,
     LEVEL_COLORS,
     LEVEL_TINTS,
+    LOGO_RING,
     RISK_HIGH,
     SURFACE,
     SURFACE_RAISED,
@@ -108,6 +109,36 @@ def brand_html() -> str:
         f'<img src="{src}" alt="Sentinel">'
         '<div><div class="name">Sentinel</div><div class="tag">Análise de risco transacional</div></div>'
         "</div>"
+    )
+
+
+# o mesmo desenho de assets/sentinel-icon.svg, inline para o CSS animar o anel e o ponto
+_SPLASH_LOGO = (
+    '<svg class="sx-splash-logo" viewBox="-1.5 -1.5 35 35" fill="none" aria-hidden="true">'
+    f'<circle class="ring" cx="16" cy="16" r="13" stroke="{LOGO_RING}" stroke-width="2.4"/>'
+    f'<path d="M3.5 16.5H8.5L10.5 13.2L12.6 15.2L15.6 5.4L18.2 16.5H28.5" stroke="{TEXT}" stroke-width="2.4" '
+    'stroke-linecap="round" stroke-linejoin="round"/>'
+    f'<circle class="dot" cx="15.9" cy="3.4" r="2" fill="{RISK_HIGH}"/>'
+    "</svg>"
+)
+
+
+def splash_html(replay: int) -> str:
+    """Tela de abertura: logo (o mesmo de assets/sentinel-icon.svg), o nome e
+    uma barrinha correndo, por cima de tudo, que some sozinha.
+
+    Só CSS (theme.css): não bloqueia cliques em momento algum. `replay` conta
+    as trocas de página: 0 = primeira abertura (versão completa); depois, a
+    versão curta, alternando entre dois nomes de animação idênticos — trocar o
+    nome é o que faz o navegador recomeçar a animação, já que o Streamlit não
+    recria o elemento a cada execução.
+    """
+    variant = "full" if replay == 0 else "short"
+    parity = "a" if replay % 2 == 0 else "b"
+    return (
+        f'<div class="sx-splash {variant} {parity}" role="status" aria-label="Carregando Sentinel">'
+        f'<div class="sx-splash-box">{_SPLASH_LOGO}<div class="sx-splash-name">Sentinel</div>'
+        '<div class="sx-splash-bar"><i></i></div></div></div>'
     )
 
 
