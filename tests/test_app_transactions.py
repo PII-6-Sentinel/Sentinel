@@ -531,7 +531,7 @@ def test_dashboard_shows_days_by_level_the_high_risk_map_and_the_top_suspects(an
     cards = " ".join(m.value for m in analyzed.markdown if "sx-suspect" in m.value)
     for row in top.itertuples():
         assert row.customer in cards
-    assert sum(b.label == "Investigar" for b in analyzed.button) == 5
+    assert sum(str(b.key).startswith("tx_suspect_") for b in analyzed.button) == 5  # a fila também tem "Investigar"
 
 
 def test_investigate_button_opens_that_suspect_at_once(analyzed, analysis_calls):
