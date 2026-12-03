@@ -26,7 +26,7 @@ for path in (PROJECT_ROOT, APP_DIR):
         sys.path.insert(0, str(path))
 
 from theme import ASSETS_DIR, inject_css  # noqa: E402
-from ui import brand_html  # noqa: E402
+from ui import brand_html, splash_html  # noqa: E402
 from views import live_monitor, overview, simulator, transactions  # noqa: E402
 
 st.set_page_config(
@@ -34,14 +34,34 @@ st.set_page_config(
     page_icon=str(ASSETS_DIR / "sentinel-icon.svg"),
     layout="wide",
 )
-inject_css()
-
 PRODUCT_PAGES = {
     "Visão Geral": overview,
     "Central de Transações": transactions,
     "Simulador": simulator,
     "Monitor ao Vivo": live_monitor,
 }
+SPLASH_PAGE_KEY = "sx_splash_page"
+SPLASH_REPLAY_KEY = "sx_splash_replay"
+
+
+def splash_replay() -> int:
+    """Quantas vezes a página mudou nesta sessão. Só a troca de página conta:
+    cliques em botões e as atualizações do Monitor (fragmento) reexecutam o
+    script com a mesma página e não mexem no contador — e, com o markup
+    idêntico, o navegador não reinicia a animação.
+    """
+    page = st.session_state.get("nav_product", next(iter(PRODUCT_PAGES)))
+    if SPLASH_PAGE_KEY not in st.session_state:
+        st.session_state[SPLASH_PAGE_KEY] = page
+        st.session_state[SPLASH_REPLAY_KEY] = 0
+    elif st.session_state[SPLASH_PAGE_KEY] != page:
+        st.session_state[SPLASH_PAGE_KEY] = page
+        st.session_state[SPLASH_REPLAY_KEY] += 1
+    return st.session_state[SPLASH_REPLAY_KEY]
+
+
+inject_css()
+st.markdown(splash_html(splash_replay()), unsafe_allow_html=True)
 
 with st.sidebar:
     st.markdown(brand_html(), unsafe_allow_html=True)

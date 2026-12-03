@@ -20,6 +20,7 @@ from theme import (
     DIVIDER,
     LEVEL_COLORS,
     LEVEL_TINTS,
+    LOGO_RING,
     RISK_HIGH,
     SURFACE,
     SURFACE_RAISED,
@@ -111,6 +112,36 @@ def brand_html() -> str:
     )
 
 
+# o mesmo desenho de assets/sentinel-icon.svg, inline para o CSS animar o anel e o ponto
+_SPLASH_LOGO = (
+    '<svg class="sx-splash-logo" viewBox="-1.5 -1.5 35 35" fill="none" aria-hidden="true">'
+    f'<circle class="ring" cx="16" cy="16" r="13" stroke="{LOGO_RING}" stroke-width="2.4"/>'
+    f'<path d="M3.5 16.5H8.5L10.5 13.2L12.6 15.2L15.6 5.4L18.2 16.5H28.5" stroke="{TEXT}" stroke-width="2.4" '
+    'stroke-linecap="round" stroke-linejoin="round"/>'
+    f'<circle class="dot" cx="15.9" cy="3.4" r="2" fill="{RISK_HIGH}"/>'
+    "</svg>"
+)
+
+
+def splash_html(replay: int) -> str:
+    """Tela de abertura: logo (o mesmo de assets/sentinel-icon.svg), o nome e
+    uma barrinha correndo, por cima de tudo, que some sozinha.
+
+    Só CSS (theme.css): não bloqueia cliques em momento algum. `replay` conta
+    as trocas de página: 0 = primeira abertura (versão completa); depois, a
+    versão curta, alternando entre dois nomes de animação idênticos — trocar o
+    nome é o que faz o navegador recomeçar a animação, já que o Streamlit não
+    recria o elemento a cada execução.
+    """
+    variant = "full" if replay == 0 else "short"
+    parity = "a" if replay % 2 == 0 else "b"
+    return (
+        f'<div class="sx-splash {variant} {parity}" role="status" aria-label="Carregando Sentinel">'
+        f'<div class="sx-splash-box">{_SPLASH_LOGO}<div class="sx-splash-name">Sentinel</div>'
+        '<div class="sx-splash-bar"><i></i></div></div></div>'
+    )
+
+
 # ----------------------------------------------------------------------
 # componentes
 # ----------------------------------------------------------------------
@@ -119,6 +150,52 @@ def brand_html() -> str:
 def level_badge(level: str) -> str:
     """Selo de nível: cor a 100% sobre a mesma cor a 14%, sempre com texto."""
     return f'<span class="level-badge {LEVEL_CSS[level]}">nível {esc(level)}</span>'
+
+
+def action_chip(action: str) -> str:
+    """Ação recomendada num chip neutro (o nível já carrega a cor)."""
+    return f'<span class="sx-chip">{ACTION_LABEL[action]}</span>'
+
+
+def fmt_short_dt(ts) -> str:
+    """Data curta das linhas: "05/06 · 16:04"."""
+    t = pd.Timestamp(ts)
+    return f"{t:%d/%m} · {t:%H:%M}"
+
+
+def verdict_chips(flagged: bool, is_fraud: bool, correct: bool) -> str:
+    """Veredito × rótulo real em dois selos com texto, mais o acerto com ícone
+    (✓/✗) e palavra: a informação nunca depende só da cor.
+    """
+    verdict = '<span class="sx-tag fraud">Fraudulenta</span>' if flagged else '<span class="sx-tag legit">Legítima</span>'
+    label = '<span class="sx-tag fraud soft">real: fraude</span>' if is_fraud else '<span class="sx-tag legit soft">real: legítima</span>'
+    hit = '<span class="sx-hit ok">✓ acertou</span>' if correct else '<span class="sx-hit err">✗ errou</span>'
+    return f'<span class="sx-verdicts">{verdict}{label}{hit}</span>'
+
+
+def row_html(
+    level: str,
+    score: int,
+    title: str,
+    subtitle: str,
+    amount: float,
+    when,
+    action: str,
+    middle: str = "",
+) -> str:
+    """Uma transação como linha de lista: barra e score na cor do nível,
+    cliente (e o que mais couber em `subtitle`), valor, data curta, selo de
+    nível e ação. `middle` entra antes do selo (os vereditos do Monitor).
+    Textos dinâmicos já chegam escapados.
+    """
+    return (
+        f'<div class="sx-row" style="--lvl:{LEVEL_COLORS[level]}">'
+        f'<span class="sx-row-score">{score}</span>'
+        f'<span class="sx-row-who"><b>{title}</b><small>{subtitle}</small></span>'
+        f'<span class="sx-row-amount">{fmt_brl(amount)}<small>{fmt_short_dt(when)}</small></span>'
+        f'{middle}<span class="sx-row-tags">{level_badge(level)}{action_chip(action)}</span>'
+        "</div>"
+    )
 
 
 def card(
@@ -366,6 +443,27 @@ def location_map(row) -> go.Figure:
         legend=dict(orientation="h", yanchor="top", y=-0.02, xanchor="left", x=0, font=dict(color=TEXT_SECONDARY, size=13)),
     )
     return fig
+
+
+# Colunas das tabelas enxutas: larguras mínimas que, somadas, cabem na área
+# de conteúdo de 1152 px sem rolagem lateral (a última coluna estica para
+# preencher). O Risk Score fica como número na cor do nível (style_levels):
+# a ProgressColumn só aceita UMA cor por coluna, e uma barra azul num caso de
+# risco alto contradiria o nível ao lado.
+LEAN_COLUMNS = {
+    "Cliente": st.column_config.TextColumn("Cliente", width=176),
+    "Valor": st.column_config.Column("Valor", width=104, alignment="right"),
+    "Cidade": st.column_config.TextColumn("Cidade", width=128),
+    "Risk Score": st.column_config.NumberColumn("Risk Score", width=88, format="%d", alignment="center"),
+    "Nível": st.column_config.TextColumn("Nível", width=72, alignment="center"),
+    "Ação": st.column_config.TextColumn("Ação", width=84),
+    "Status": st.column_config.TextColumn("Status", width=184),
+}
+
+
+def lean_columns(*extra: tuple[str, object]) -> dict:
+    """`LEAN_COLUMNS` mais as colunas próprias de uma tabela."""
+    return {**LEAN_COLUMNS, **dict(extra)}
 
 
 def style_levels(display):

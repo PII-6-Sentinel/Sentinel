@@ -90,8 +90,10 @@ from ui import (
     fmt_pct,
     fmt_seconds,
     html_table,
+    lean_columns,
     metrics_caveat,
     panel,
+    row_html,
     simulation_notice,
     style_levels,
 )
@@ -409,35 +411,42 @@ def _show_queue_in_table() -> None:
     st.session_state[QUEUE_TOAST_KEY] = True
 
 
+def _queue_row(row) -> None:
+    """Uma transação da fila como linha de lista, com o botão de investigar."""
+    transaction_id = int(row["transaction_id"])
+    with st.container(key=f"sx-row-q-{transaction_id}", horizontal=True, vertical_alignment="center", wrap=False):
+        st.markdown(
+            row_html(
+                row["level"],
+                int(row["risk_score"]),
+                esc(row["customer"]),
+                f'{esc(row["city"])} · {esc(_channel_text(row["channel"], row["payment_method"]))}',
+                float(row["amount"]),
+                row["timestamp"],
+                row["action"],
+            ),
+            unsafe_allow_html=True,
+            width="stretch",
+        )
+        st.button(
+            "Investigar",
+            key=f"tx_queue_open_{transaction_id}",
+            on_click=_open_investigation,
+            args=(transaction_id,),
+            help=f"Abrir a investigação da transação #{transaction_id}",
+        )
+
+
 def _render_queue_preview(frame: pd.DataFrame) -> None:
-    """As transações mais arriscadas que esperam o analista, clicáveis."""
+    """As transações mais arriscadas que esperam o analista, uma por linha."""
     queue = review_queue(frame).head(QUEUE_PREVIEW)
-    ids = [int(i) for i in queue["transaction_id"]]
     heading = (
         "A única transação que espera decisão" if len(queue) == 1 else f"As {len(queue)} mais arriscadas que esperam decisão"
     )
-    st.markdown(f'<div class="sx-section-title">{heading}</div>', unsafe_allow_html=True)
-    st.caption("Clique numa linha para abrir a investigação.")
-    display = pd.DataFrame(
-        {
-            "ID": ids,
-            "Cliente": queue["customer"].to_numpy(),
-            "Valor": queue["amount"].to_numpy(),
-            "Cidade": queue["city"].to_numpy(),
-            "Data/hora": queue["timestamp"].to_numpy(),
-            "Risk Score": queue["risk_score"].to_numpy(),
-            "Nível": queue["level"].to_numpy(),
-            "Status": queue["status"].to_numpy(),
-        }
-    )
-    key = _table_key("tx_queue_rows")
-    st.dataframe(
-        _styled(display),
-        hide_index=True,
-        key=key,
-        on_select=functools.partial(_pick_row, key, ids),
-        selection_mode="single-row",
-    )
+    st.markdown(f'<div class="sx-card-title sx-list-title">{heading}</div>', unsafe_allow_html=True)
+    with st.container(key="sx-list-queue"):
+        for _, row in queue.iterrows():
+            _queue_row(row)
 
 
 def _render_queue(frame: pd.DataFrame) -> None:
@@ -468,16 +477,18 @@ def _render_queue(frame: pd.DataFrame) -> None:
         col.markdown(html, unsafe_allow_html=True)
 
     next_id = next_in_queue(frame)
-    open_col, table_col, _ = st.columns([0.3, 0.25, 0.45])
-    open_col.button(
-        "Abrir próxima da fila",
-        type="primary",
-        key="tx_queue_next",
-        on_click=_open_investigation,
-        args=(next_id,),
-        disabled=next_id is None,
-    )
-    table_col.button("Ver fila completa na tabela", key="tx_queue_table", on_click=_show_queue_in_table)
+    # lado a lado, cada botão do tamanho do rótulo (em colunas fixas o
+    # segundo era cortado em janelas estreitas)
+    with st.container(horizontal=True, key="tx-queue-actions"):
+        st.button(
+            "Abrir próxima da fila",
+            type="primary",
+            key="tx_queue_next",
+            on_click=_open_investigation,
+            args=(next_id,),
+            disabled=next_id is None,
+        )
+        st.button("Ver fila completa na tabela", key="tx_queue_table", on_click=_show_queue_in_table)
     if next_id is None:
         st.success(QUEUE_EMPTY, icon=":material/task_alt:")
     else:
@@ -542,6 +553,9 @@ def _styled(display: pd.DataFrame):
     ).apply(style_levels, axis=None)
 
 
+TABLE_COLUMNS = ["Cliente", "Valor", "Cidade", "Risk Score", "Nível", "Ação", "Status"]
+
+
 def _render_table(view) -> None:
     """Tabela ordenada por Risk Score decrescente; clicar numa linha abre a
     janela de investigação.
@@ -566,6 +580,10 @@ def _render_table(view) -> None:
         _styled(display),
         hide_index=True,
         height=420,
+        # o essencial à vista; ID, canal, data e conjunto seguem nos dados
+        # (filtros e testes) e aparecem na janela de investigação
+        column_order=TABLE_COLUMNS,
+        column_config=lean_columns(),
         on_select=functools.partial(_pick_row, key, [int(i) for i in view["transaction_id"]]),
         selection_mode="single-row",
         key=key,

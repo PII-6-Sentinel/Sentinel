@@ -15,6 +15,7 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 import risk_analysis as ra  # noqa: E402
+import ui  # noqa: E402
 
 APP = str(APP_DIR / "app.py")
 SCIENTIFIC_PAGES = ["Análise Exploratória", "Comparação de Modelos", "Análise de Threshold", "Demo (dataset Kaggle)"]
@@ -158,3 +159,53 @@ def test_overview_presents_the_engine_as_a_demonstrative_prototype():
     text = " ".join(m.value for m in at.markdown)
     assert "Protótipo demonstrativo" in text
     assert "dados reais rotulados" in text
+
+
+# ----------------------------------------------------------------------
+# tela de abertura (splash)
+# ----------------------------------------------------------------------
+
+
+def _splash(at: AppTest) -> list[str]:
+    """O overlay de abertura (o <style> do tema também cita a classe)."""
+    return [m.value for m in at.markdown if m.value.startswith('<div class="sx-splash')]
+
+
+def test_splash_html_is_an_accessible_overlay_with_the_brand():
+    html = ui.splash_html(0)
+    assert 'role="status"' in html and 'aria-label="Carregando Sentinel"' in html
+    assert 'class="sx-splash full a"' in html
+    assert "Sentinel" in html and 'class="ring"' in html and 'class="dot"' in html and "sx-splash-bar" in html
+    assert 'class="sx-splash short b"' in ui.splash_html(1)
+    assert 'class="sx-splash short a"' in ui.splash_html(2)
+
+
+def test_splash_is_in_the_markup_on_open():
+    at = _run()
+    assert _splash(at) == [ui.splash_html(0)]
+
+
+def test_splash_is_not_regenerated_on_reruns_without_a_page_change(monkeypatch, synthetic_db_file):
+    monkeypatch.setenv("SENTINEL_DB_PATH", str(synthetic_db_file))
+    at = _run()
+    first = _splash(at)
+    at.run()
+    assert _splash(at) == first  # reexecução simples
+    at.sidebar.radio(key="nav_product").set_value("Central de Transações").run()
+    after_change = _splash(at)
+    assert after_change == [ui.splash_html(1)]  # trocou de página: versão curta, outro nome de animação
+    _button(at, "Executar análise de risco").click().run()  # clique dentro da página
+    assert not at.exception
+    assert _splash(at) == after_change
+    assert at.session_state["sx_splash_replay"] == 1
+
+
+def test_splash_replays_on_every_page_change_alternating_the_animation(monkeypatch, synthetic_db_file):
+    monkeypatch.setenv("SENTINEL_DB_PATH", str(synthetic_db_file))
+    at = _run()
+    at.sidebar.radio(key="nav_product").set_value("Central de Transações").run()
+    assert _splash(at) == [ui.splash_html(1)]
+    at.sidebar.radio(key="nav_product").set_value("Visão Geral").run()
+    assert _splash(at) == [ui.splash_html(2)]
+    _button(at, "Testar no Simulador").click().run()  # os botões da Visão Geral também trocam de página
+    assert _splash(at) == [ui.splash_html(3)]
